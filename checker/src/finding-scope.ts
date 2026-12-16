@@ -78,12 +78,15 @@ function extractLinks(raw: unknown): LinkEntry[] {
 }
 
 function resolveExcludedPinKeys(policy?: Policy): Set<string> {
-  const fromStrata = policy?.strata?.out_of_review_scope_pin_keys ?? policy?.strata?.inventory_only_pin_keys;
+  const fromStrata = policy?.strata?.inventory_only_pin_keys;
   const dispatchReplenish = (policy?.dispatch as { replenish?: { excluded_pin_keys?: unknown } } | undefined)?.replenish;
   const fromDispatch = Array.isArray(dispatchReplenish?.excluded_pin_keys)
     ? dispatchReplenish.excluded_pin_keys.filter((k): k is string => typeof k === "string" && k.length > 0)
     : undefined;
-  const keys = new Set<string>(fromStrata && fromStrata.length > 0 ? fromStrata : DEFAULT_EXCLUDED_PIN_KEYS);
+  if (fromStrata === undefined && fromDispatch === undefined) {
+    return new Set<string>(DEFAULT_EXCLUDED_PIN_KEYS);
+  }
+  const keys = new Set<string>(fromStrata ?? []);
   if (fromDispatch) {
     for (const k of fromDispatch) keys.add(k);
   }
@@ -96,17 +99,32 @@ function pinKeyFromPinId(pinId: string | undefined): string | null {
   return key.length > 0 ? key : null;
 }
 
+function matchExcludedPinKey(rawKey: string, excludedPins: ReadonlySet<string>): string | null {
+  if (excludedPins.has(rawKey)) return rawKey;
+  const lower = rawKey.toLowerCase();
+  for (const key of excludedPins) {
+    if (key.toLowerCase() === lower) return key;
+  }
+  return null;
+}
+
 function excludedKeyFromTarget(target: string, excludedPins: ReadonlySet<string>): string | null {
   const fromPin = pinKeyFromPinId(target);
-  if (fromPin) return excludedPins.has(fromPin) ? fromPin : null;
+  if (fromPin) return matchExcludedPinKey(fromPin, excludedPins);
   if (target.startsWith("IMP-")) {
-    const key = target.slice(4);
-    return excludedPins.has(key) ? key : null;
+    return matchExcludedPinKey(target.slice(4), excludedPins);
   }
   if (target.startsWith("COD-") || target.startsWith("SPC-")) {
-    const rest = target.slice(4);
+    const restLower = target.slice(4).toLowerCase();
     for (const key of excludedPins) {
-      if (rest === key || rest.startsWith(`${key}-`)) return key;
+      const keyLower = key.toLowerCase();
+      if (restLower === keyLower || restLower.startsWith(`${keyLower}-`)) return key;
+      if (keyLower.startsWith("impl-")) {
+        const shortLower = keyLower.slice(5);
+        if (shortLower.length > 0 && (restLower === shortLower || restLower.startsWith(`${shortLower}-`))) {
+          return key;
+        }
+      }
     }
   }
   return null;
@@ -176,7 +194,7 @@ export function checkFindingRecordScope(
     const fullNexusText = stripOrgNames(
       [title, summary, claim, ...targets, ...pins.map((p) => `${p.path ?? ""} ${p.symbol ?? ""}`)].join(" "),
     );
-      if (!hasPinnedUpgradePath && !HAS_SHRINCS_UPGRADE_NEXUS_RE.test(fullNexusText)) {
+    if (!hasPinnedUpgradePath && !HAS_SHRINCS_UPGRADE_NEXUS_RE.test(fullNexusText)) {
       issues.push(
         err(
           filePath,
@@ -188,20 +206,21 @@ export function checkFindingRecordScope(
   }
 
   // Rule C: Reject findings scoped to excluded inventory-only / related-work-only pins
-  // (unified with `policy/dispatch.yaml` `replenish.excluded_pin_keys` and `policy/strata.yaml` `out_of_review_scope_pin_keys`).
-  // Cross-comparisons that also pin an in-scope repository (and do not target an excluded repo directly) remain allowed.
+  // (unified with `policy/dispatch.yaml` `replenish.excluded_pin_keys` and `policy/strata.yaml` `inventory_only_pin_keys`).
+  // Cross-comparisons that target an in-scope spec/code node and also pin an in-scope repository remain allowed.
   const excludedPins = resolveExcludedPinKeys(opts.policy);
   const concretePinKeys = pins
     .map((p) => pinKeyFromPinId(p.pin))
     .filter((k): k is string => k !== null);
-  const excludedPinHits = concretePinKeys.filter((k) => excludedPins.has(k));
-  const inScopePinHits = concretePinKeys.filter((k) => !excludedPins.has(k));
+  const excludedPinHits = concretePinKeys
+    .map((k) => matchExcludedPinKey(k, excludedPins))
+    .filter((k): k is string => k !== null);
+  const inScopePinHits = concretePinKeys.filter((k) => matchExcludedPinKey(k, excludedPins) === null);
   const excludedTargetHits = targets
     .map((t) => excludedKeyFromTarget(t, excludedPins))
     .filter((k): k is string => k !== null);
   const allPinsExcluded = concretePinKeys.length > 0 && inScopePinHits.length === 0;
-  const targetsExcludedWithoutInScopePin = excludedTargetHits.length > 0 && inScopePinHits.length === 0;
-  if (allPinsExcluded || targetsExcludedWithoutInScopePin) {
+  if (allPinsExcluded || excludedTargetHits.length > 0) {
     const matchedKeys = [...new Set([...excludedPinHits, ...excludedTargetHits])].sort();
     issues.push(
       err(

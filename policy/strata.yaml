@@ -73,18 +73,6 @@ inventory_only_pin_keys:
   - "famB-lock"
   - "famB-ledger"
   - "impl-bench"
-out_of_review_scope_pin_keys:
-  - "net-explorer"
-  - "impl-rue"
-  - "impl-chialisp"
-  - "rel-golf"
-  - "rel-camus"
-  - "rel-ff"
-  - "famC-quip"
-  - "famC-hashsig"
-  - "famB-lock"
-  - "famB-ledger"
-  - "impl-bench"
 
 # Code-location and path overrides inside multi-role Core repositories (PIN-R1-net-node / shrincsnet/bitcoin-dev).
 overrides:

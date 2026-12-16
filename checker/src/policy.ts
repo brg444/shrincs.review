@@ -18,7 +18,6 @@ export interface StrataPolicy {
   strata: Record<Stratum, StratumRule>;
   core_library_pin_keys?: string[];
   inventory_only_pin_keys?: string[];
-  out_of_review_scope_pin_keys?: string[];
   overrides: {
     concept_strata: Record<string, Stratum>;
     net_node_non_consensus_cod_patterns: string[];
@@ -101,7 +100,6 @@ export const DEFAULT_STRATA_POLICY: StrataPolicy = {
   },
   core_library_pin_keys: ["net-wallet", "net-miniscript"],
   inventory_only_pin_keys: [...DEFAULT_EXCLUDED_PIN_KEYS],
-  out_of_review_scope_pin_keys: [...DEFAULT_EXCLUDED_PIN_KEYS],
   overrides: {
     concept_strata: { "CON-p2mr": "core-consensus" },
     net_node_non_consensus_cod_patterns: [

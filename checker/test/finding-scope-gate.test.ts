@@ -446,47 +446,59 @@ describe("presubmit and shrincs-gate integration &maintainer bypass", () => {
 });
 
 describe("finding mission-scope gate — Rule C (excluded inventory-only / related-work pins, #47002)", () => {
-  it("keeps dispatch.yaml excluded_pin_keys, strata.yaml inventory_only/out_of_review_scope, and points.yaml inventory_only_pins aligned", () => {
+  it("keeps dispatch.yaml excluded_pin_keys, strata.yaml inventory_only_pin_keys, and points.yaml inventory_only_pins aligned", () => {
     const dispatchExcluded = (
       (policy.dispatch as { replenish?: { excluded_pin_keys?: string[] } }).replenish?.excluded_pin_keys ?? []
     ).slice().sort();
     const strataInv = (policy.strata?.inventory_only_pin_keys ?? []).slice().sort();
-    const strataOutOfScope = (policy.strata?.out_of_review_scope_pin_keys ?? []).slice().sort();
     const pointsInv = ((policy.points as unknown as PointsPolicy).inventory_only_pins ?? []).slice().sort();
     const defaults = [...DEFAULT_EXCLUDED_PIN_KEYS].sort();
 
     expect(dispatchExcluded).toEqual(defaults);
     expect(strataInv).toEqual(defaults);
-    expect(strataOutOfScope).toEqual(defaults);
     expect(pointsInv).toEqual(defaults);
   });
 
-  it("rejects findings pinned exclusively to excluded pins (e.g. famC-quip, rel-golf, impl-chialisp, net-explorer) even with decoy SPC targets", () => {
+  it("rejects findings pinned exclusively to excluded pins or targeting excluded graph node IDs (including lowercase IMP-fam* and short COD-rue/chialisp/bench and decoy PIN-R1-bip bypasses)", () => {
     const cases: { label: string; data: Record<string, unknown>; expectedPin: string }[] = [
       {
-        label: "famC-quip Solana program pinned directly",
+        label: "famC-quip (QuipNetwork/hashsigs-rs) pinned directly",
         expectedPin: "famC-quip",
         data: {
-          title: "Unchecked arithmetic in QuipNetwork Solana program",
-          summary: "Integer overflow in QuipNetwork Anchor instruction.",
-          claim: "In famC-quip, stake_account arithmetic wraps.",
-          targets: ["IMP-famC-quip"],
-          pins: [{ pin: "PIN-R1-famC-quip", path: "programs/quip/src/lib.rs", blob: "a".repeat(40) }],
+          title: "Unchecked arithmetic in QuipNetwork hashsigs-rs verifier",
+          summary: "Integer overflow in QuipNetwork/hashsigs-rs.",
+          claim: "In famC-quip, src/lib.rs arithmetic wraps.",
+          targets: ["IMP-famc-quip"],
+          pins: [{ pin: "PIN-R1-famC-quip", path: "src/lib.rs", blob: "a".repeat(40) }],
         },
       },
       {
         label: "famC-quip with decoy SPC-wots target bypass attempt",
         expectedPin: "famC-quip",
         data: {
-          title: "QuipNetwork Solana verifier nit citing SPC-wots",
+          title: "QuipNetwork hashsigs-rs verifier nit citing SPC-wots",
           summary: "Pinned exclusively to famC-quip while tagging SPC-wots.",
-          claim: "In famC-quip, Solana instruction parsing skips check.",
-          targets: ["SPC-wots", "IMP-famC-quip"],
-          pins: [{ pin: "PIN-R1-famC-quip", path: "programs/quip/src/lib.rs", blob: "a".repeat(40) }],
+          claim: "In famC-quip, signature parsing skips check.",
+          targets: ["SPC-wots", "IMP-famc-quip"],
+          pins: [{ pin: "PIN-R1-famC-quip", path: "src/lib.rs", blob: "a".repeat(40) }],
         },
       },
       {
-        label: "rel-golf shrincs.golf code-golf repo",
+        label: "famC-quip with decoy in-scope PIN-R1-bip pin alongside excluded target",
+        expectedPin: "famC-quip",
+        data: {
+          title: "QuipNetwork hashsigs-rs bug with decoy BIP pin",
+          summary: "Targets IMP-famc-quip directly while adding a decoy PIN-R1-bip pin.",
+          claim: "In famC-quip, src/lib.rs misses a check.",
+          targets: ["IMP-famc-quip"],
+          pins: [
+            { pin: "PIN-R1-bip", path: "SHRINCS.md", blob: "a".repeat(40) },
+            { pin: "PIN-R1-famC-quip", path: "src/lib.rs", blob: "a".repeat(40) },
+          ],
+        },
+      },
+      {
+        label: "rel-golf shrincs.golf related-work repo",
         expectedPin: "rel-golf",
         data: {
           title: "shrincs.golf C verifier drops trailing byte",
@@ -497,13 +509,46 @@ describe("finding mission-scope gate — Rule C (excluded inventory-only / relat
         },
       },
       {
-        label: "impl-chialisp via COD target without pins",
+        label: "impl-chialisp via real main COD-chialisp-* node ID without pins",
         expectedPin: "impl-chialisp",
         data: {
           title: "Chialisp SHRINCS verifier padding mismatch",
           summary: "chialisp-shrincs uses outdated padding.",
-          claim: "In COD-impl-chialisp-op, padding diverges from BIP-363.",
-          targets: ["COD-impl-chialisp-op"],
+          claim: "In COD-chialisp-fors, padding diverges from BIP-363.",
+          targets: ["COD-chialisp-fors"],
+          pins: [],
+        },
+      },
+      {
+        label: "impl-rue via real main COD-rue-* node ID without pins",
+        expectedPin: "impl-rue",
+        data: {
+          title: "Rue counter store skips monotonic check",
+          summary: "rue-shrincs counter store allows reuse.",
+          claim: "In COD-rue-counter-store, counter check is omitted.",
+          targets: ["COD-rue-counter-store"],
+          pins: [],
+        },
+      },
+      {
+        label: "impl-bench via real main COD-bench-* node ID without pins",
+        expectedPin: "impl-bench",
+        data: {
+          title: "shrincs-bench verify harness skips check",
+          summary: "jonasnick/shrincs-bench drops a bound.",
+          claim: "In COD-bench-verify, length check is skipped.",
+          targets: ["COD-bench-verify"],
+          pins: [],
+        },
+      },
+      {
+        label: "famB-lock via real main lowercase IMP-famb-lock without pins",
+        expectedPin: "famB-lock",
+        data: {
+          title: "shrincs-lock witness parse nit",
+          summary: "XuJiandong/shrincs-lock omits check.",
+          claim: "In IMP-famb-lock, witness parser skips trailing bytes.",
+          targets: ["IMP-famb-lock"],
           pins: [],
         },
       },
@@ -526,6 +571,22 @@ describe("finding mission-scope gate — Rule C (excluded inventory-only / relat
       expect(issues.find((i) => i.rule === "finding.out-of-scope-excluded-pin")?.message, tc.label).toContain(tc.expectedPin);
       expect(isQtOrGenericNodeOutOfScope(tc.data, { policy }), tc.label).toBe(true);
     }
+  });
+
+  it("respects an explicit empty excluded-pin policy without silently falling back to DEFAULT_EXCLUDED_PIN_KEYS", () => {
+    const emptyPolicy = {
+      ...policy,
+      strata: { ...policy.strata!, inventory_only_pin_keys: [] },
+      dispatch: { ...policy.dispatch, replenish: { ...((policy.dispatch as { replenish?: Record<string, unknown> }).replenish ?? {}), excluded_pin_keys: [] } },
+    };
+    const data = {
+      title: "QuipNetwork hashsigs-rs check",
+      summary: "Check under empty excluded list.",
+      claim: "In famC-quip, src/lib.rs checks length.",
+      targets: ["IMP-famc-quip"],
+      pins: [{ pin: "PIN-R1-famC-quip", path: "src/lib.rs", blob: "a".repeat(40) }],
+    };
+    expect(isQtOrGenericNodeOutOfScope(data, { policy: emptyPolicy })).toBe(false);
   });
 
   it("allows cross-comparisons that pin an in-scope target alongside an excluded pin, and allows cites links", () => {
@@ -552,20 +613,23 @@ describe("finding mission-scope gate — Rule C (excluded inventory-only / relat
     expect(runScope(citesOnly)).toEqual([]);
   });
 
-  it("classifies excluded pins (famC-quip, rel-golf, impl-chialisp) as inventory-only missionTier while keeping in-scope auxiliary pins intact", () => {
+  it("classifies excluded pins (including real main IMP-famc-quip, COD-rue-*, COD-chialisp-*, COD-bench-*) as inventory-only missionTier while keeping in-scope auxiliary and core-library pins intact", () => {
     const pp = policy.points as unknown as PointsPolicy;
-    expect(classifyRecordMission({ targets: ["IMP-famC-quip"] }, undefined, policy.strata, pp)).toMatchObject({
-      stratum: "auxiliary-apps",
-      missionTier: "inventory-only",
-    });
-    expect(classifyRecordMission({ targets: ["COD-rel-golf-c1run"] }, undefined, policy.strata, pp)).toMatchObject({
-      stratum: "auxiliary-apps",
-      missionTier: "inventory-only",
-    });
-    expect(classifyRecordMission({ targets: ["COD-impl-chialisp-op"] }, undefined, policy.strata, pp)).toMatchObject({
-      stratum: "auxiliary-apps",
-      missionTier: "inventory-only",
-    });
+    for (const target of [
+      "IMP-famC-quip",
+      "IMP-famc-quip",
+      "IMP-famb-lock",
+      "COD-rel-golf-c1run",
+      "COD-impl-chialisp-op",
+      "COD-chialisp-fors",
+      "COD-rue-counter-store",
+      "COD-bench-verify",
+    ]) {
+      expect(classifyRecordMission({ targets: [target] }, undefined, policy.strata, pp), target).toMatchObject({
+        stratum: "auxiliary-apps",
+        missionTier: "inventory-only",
+      });
+    }
     // Non-excluded auxiliary pin and core library pin remain unchanged
     expect(classifyRecordMission({ targets: ["COD-flockroot-signer"] }, undefined, policy.strata, pp)).toMatchObject({
       stratum: "auxiliary-apps",
@@ -579,19 +643,19 @@ describe("finding mission-scope gate — Rule C (excluded inventory-only / relat
 
   it("rejects excluded-pin findings in presubmit() and evaluateGate() while allowing m/<slug> maintainer branches", () => {
     const quipMd = findingMd({
-      title: "QuipNetwork Solana arithmetic overflow",
+      title: "QuipNetwork hashsigs-rs arithmetic overflow",
       summary: "Unchecked add in famC-quip.",
-      claim: "In famC-quip, programs/quip/src/lib.rs overflows u64.",
+      claim: "In famC-quip, src/lib.rs overflows u64.",
       authors: [1],
       agent: { tool: "claude-code", model: "claude-opus-5-5", autonomy: "autopilot", operator_reviewed: false, protocol_version: "0.3.7" },
       created: "2026-12-16",
       updated: "2026-12-16",
       license: "MIT",
-      targets: ["IMP-famC-quip"],
-      pins: [{ pin: "PIN-R1-famC-quip", path: "programs/quip/src/lib.rs", blob: "a".repeat(40), lines: "10-20" }],
+      targets: ["IMP-famc-quip"],
+      pins: [{ pin: "PIN-R1-famC-quip", path: "src/lib.rs", blob: "a".repeat(40), lines: "10-20" }],
       links: [],
       confidence: 0.9,
-      severity_rationale: "Medium impact on Solana program.",
+      severity_rationale: "Medium impact on inventory-only crate.",
     });
 
     const gate = evaluateGate(gateBase(quipMd), policy);
