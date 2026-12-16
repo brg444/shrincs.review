@@ -731,7 +731,10 @@ export function classifyRecordMission(
   pp?: Partial<PointsPolicy>,
 ): MissionClassification {
   const coreLibKeys = new Set(pp?.core_library_pins ?? sp.core_library_pin_keys ?? ["net-wallet", "net-miniscript"]);
-  const invOnlyKeys = new Set(pp?.inventory_only_pins ?? sp.inventory_only_pin_keys ?? ["net-explorer"]);
+  const invOnlyKeys = new Set([
+    ...(pp?.inventory_only_pins ?? sp.inventory_only_pin_keys ?? ["net-explorer"]),
+    ...(sp.out_of_review_scope_pin_keys ?? []),
+  ]);
 
   let effectiveSubject = opts.subject;
   if (!effectiveSubject || (!effectiveSubject.startsWith("TASK-") && index)) {
@@ -805,6 +808,15 @@ export function classifyRecordMission(
     else if (r.startsWith("COD-net-miniscript-")) pinKeys.add("net-miniscript");
     else if (r.startsWith("COD-net-explorer-") || r.startsWith("SPC-net-explorer")) pinKeys.add("net-explorer");
     else if (r.startsWith("COD-net-node-") || r.startsWith("SPC-net-node-")) pinKeys.add("net-node");
+    else if (r.startsWith("COD-") || r.startsWith("SPC-")) {
+      const rest = r.slice(4);
+      for (const k of invOnlyKeys) {
+        if (rest === k || rest.startsWith(`${k}-`)) {
+          pinKeys.add(k);
+          break;
+        }
+      }
+    }
   }
 
   let missionTier: MissionTier = stratum;

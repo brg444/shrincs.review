@@ -18,6 +18,7 @@ export interface StrataPolicy {
   strata: Record<Stratum, StratumRule>;
   core_library_pin_keys?: string[];
   inventory_only_pin_keys?: string[];
+  out_of_review_scope_pin_keys?: string[];
   overrides: {
     concept_strata: Record<string, Stratum>;
     net_node_non_consensus_cod_patterns: string[];
@@ -38,6 +39,24 @@ export interface StrataPolicy {
     digest_priority?: number;
   };
 }
+
+/**
+ * Canonical inventory-only / related-work-only / out-of-review-scope pin keys,
+ * synchronized with `policy/dispatch.yaml` `replenish.excluded_pin_keys`.
+ */
+export const DEFAULT_EXCLUDED_PIN_KEYS: readonly string[] = [
+  "net-explorer",
+  "impl-rue",
+  "impl-chialisp",
+  "rel-golf",
+  "rel-camus",
+  "rel-ff",
+  "famC-quip",
+  "famC-hashsig",
+  "famB-lock",
+  "famB-ledger",
+  "impl-bench",
+];
 
 export const DEFAULT_STRATA_POLICY: StrataPolicy = {
   version: "strata-3",
@@ -81,7 +100,8 @@ export const DEFAULT_STRATA_POLICY: StrataPolicy = {
     },
   },
   core_library_pin_keys: ["net-wallet", "net-miniscript"],
-  inventory_only_pin_keys: ["net-explorer"],
+  inventory_only_pin_keys: [...DEFAULT_EXCLUDED_PIN_KEYS],
+  out_of_review_scope_pin_keys: [...DEFAULT_EXCLUDED_PIN_KEYS],
   overrides: {
     concept_strata: { "CON-p2mr": "core-consensus" },
     net_node_non_consensus_cod_patterns: [
@@ -147,7 +167,7 @@ export const DEFAULT_POINTS_POLICY: PointsPolicy = {
     deprioritized: 0.05,
   },
   core_library_pins: ["net-wallet", "net-miniscript"],
-  inventory_only_pins: ["net-explorer"],
+  inventory_only_pins: [...DEFAULT_EXCLUDED_PIN_KEYS],
   upgrade_hazard_bonus: { multiplier: 1.2, min_severity: "medium" },
   review_matched_object: 25,
   review_matched_deliverable: 75,

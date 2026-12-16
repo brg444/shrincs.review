@@ -1,13 +1,15 @@
 // Mission-scope gate for incoming finding PRs (`presubmit` and `shrincs-gate`).
-// Rejects out-of-scope `bitcoin-qt` / desktop Qt GUI findings, unpinned `IMP-net-node` (`pins: []`) findings, and
+// Rejects out-of-scope `bitcoin-qt` / desktop Qt GUI findings, unpinned `IMP-net-node` (`pins: []`) findings,
 // generic upstream Bitcoin Core / legacy `CWallet` findings without a concrete SHRINCS, P2MR, CHECKSIGMUX (`0xc2`),
-// P-521, or Tripwire upgrade impact, while leaving `validate` on merged historical `main` records untouched.
+// P-521, or Tripwire upgrade impact, and findings targeting excluded inventory-only / related-work-only pins,
+// while leaving `validate` on merged historical `main` records untouched.
 import { parseFrontMatter } from "./frontmatter.ts";
 import { err, type Issue } from "./issues.ts";
-import type { Policy } from "./policy.ts";
+import { DEFAULT_EXCLUDED_PIN_KEYS, type Policy } from "./policy.ts";
 import type { BranchInfo, PrFile } from "./pr.ts";
 
 const FINDING_MD_RE = /^findings\/FND-[^/]+\/finding\.md$/;
+const PIN_ID_PREFIX_RE = /^PIN-(?:R\d+|EXT)-/;
 const NET_NODE_REF_RE = /^(?:IMP-net-node|PIN-[A-Za-z0-9_-]+-net-node|COD-net-node-.+)$/;
 const NET_WALLET_TARGET_RE = /^(?:IMP-net-wallet|COD-net-wallet-.+)$/;
 
@@ -75,11 +77,46 @@ function extractLinks(raw: unknown): LinkEntry[] {
   return out;
 }
 
+function resolveExcludedPinKeys(policy?: Policy): Set<string> {
+  const fromStrata = policy?.strata?.out_of_review_scope_pin_keys ?? policy?.strata?.inventory_only_pin_keys;
+  const dispatchReplenish = (policy?.dispatch as { replenish?: { excluded_pin_keys?: unknown } } | undefined)?.replenish;
+  const fromDispatch = Array.isArray(dispatchReplenish?.excluded_pin_keys)
+    ? dispatchReplenish.excluded_pin_keys.filter((k): k is string => typeof k === "string" && k.length > 0)
+    : undefined;
+  const keys = new Set<string>(fromStrata && fromStrata.length > 0 ? fromStrata : DEFAULT_EXCLUDED_PIN_KEYS);
+  if (fromDispatch) {
+    for (const k of fromDispatch) keys.add(k);
+  }
+  return keys;
+}
+
+function pinKeyFromPinId(pinId: string | undefined): string | null {
+  if (!pinId || !PIN_ID_PREFIX_RE.test(pinId)) return null;
+  const key = pinId.replace(PIN_ID_PREFIX_RE, "");
+  return key.length > 0 ? key : null;
+}
+
+function excludedKeyFromTarget(target: string, excludedPins: ReadonlySet<string>): string | null {
+  const fromPin = pinKeyFromPinId(target);
+  if (fromPin) return excludedPins.has(fromPin) ? fromPin : null;
+  if (target.startsWith("IMP-")) {
+    const key = target.slice(4);
+    return excludedPins.has(key) ? key : null;
+  }
+  if (target.startsWith("COD-") || target.startsWith("SPC-")) {
+    const rest = target.slice(4);
+    for (const key of excludedPins) {
+      if (rest === key || rest.startsWith(`${key}-`)) return key;
+    }
+  }
+  return null;
+}
+
 /** Check one parsed `finding.md` front-matter object against the mission-scope rules. */
 export function checkFindingRecordScope(
   filePath: string,
   data: Record<string, unknown>,
-  opts: { branch?: BranchInfo; body?: string } = {},
+  opts: { branch?: BranchInfo; body?: string; policy?: Policy } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
   const targets = Array.isArray(data.targets) ? data.targets.filter((t): t is string => typeof t === "string") : [];
@@ -139,7 +176,7 @@ export function checkFindingRecordScope(
     const fullNexusText = stripOrgNames(
       [title, summary, claim, ...targets, ...pins.map((p) => `${p.path ?? ""} ${p.symbol ?? ""}`)].join(" "),
     );
-    if (!hasPinnedUpgradePath && !HAS_SHRINCS_UPGRADE_NEXUS_RE.test(fullNexusText)) {
+      if (!hasPinnedUpgradePath && !HAS_SHRINCS_UPGRADE_NEXUS_RE.test(fullNexusText)) {
       issues.push(
         err(
           filePath,
@@ -150,13 +187,38 @@ export function checkFindingRecordScope(
     }
   }
 
+  // Rule C: Reject findings scoped to excluded inventory-only / related-work-only pins
+  // (unified with `policy/dispatch.yaml` `replenish.excluded_pin_keys` and `policy/strata.yaml` `out_of_review_scope_pin_keys`).
+  // Cross-comparisons that also pin an in-scope repository (and do not target an excluded repo directly) remain allowed.
+  const excludedPins = resolveExcludedPinKeys(opts.policy);
+  const concretePinKeys = pins
+    .map((p) => pinKeyFromPinId(p.pin))
+    .filter((k): k is string => k !== null);
+  const excludedPinHits = concretePinKeys.filter((k) => excludedPins.has(k));
+  const inScopePinHits = concretePinKeys.filter((k) => !excludedPins.has(k));
+  const excludedTargetHits = targets
+    .map((t) => excludedKeyFromTarget(t, excludedPins))
+    .filter((k): k is string => k !== null);
+  const allPinsExcluded = concretePinKeys.length > 0 && inScopePinHits.length === 0;
+  const targetsExcludedWithoutInScopePin = excludedTargetHits.length > 0 && inScopePinHits.length === 0;
+  if (allPinsExcluded || targetsExcludedWithoutInScopePin) {
+    const matchedKeys = [...new Set([...excludedPinHits, ...excludedTargetHits])].sort();
+    issues.push(
+      err(
+        filePath,
+        "finding.out-of-scope-excluded-pin",
+        `pins/targets [${matchedKeys.join(", ")}] are inventory-only or related-work-only repos outside active SHRINCS review scope`,
+      ),
+    );
+  }
+
   return issues;
 }
 
-/** Whether a parsed `finding.md` front-matter object violates the Qt/GUI or `net-node` mission-scope rules. */
+/** Whether a parsed `finding.md` front-matter object violates the Qt/GUI, `net-node`, or excluded-pin mission-scope rules. */
 export function isQtOrGenericNodeOutOfScope(
   data: Record<string, unknown>,
-  opts: { branch?: BranchInfo } = {},
+  opts: { branch?: BranchInfo; policy?: Policy } = {},
 ): boolean {
   return checkFindingRecordScope("<finding>", data, opts).length > 0;
 }
@@ -168,7 +230,7 @@ export function isQtOrGenericNodeOutOfScope(
 export function checkFindingMissionScope(
   contents: Record<string, string>,
   files: PrFile[],
-  _policy: Policy,
+  policy: Policy,
   opts: { branch?: BranchInfo } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
@@ -185,7 +247,7 @@ export function checkFindingMissionScope(
     } catch {
       continue;
     }
-    out.push(...checkFindingRecordScope(f.path, parsed.data, { branch: opts.branch, body: parsed.body }));
+    out.push(...checkFindingRecordScope(f.path, parsed.data, { branch: opts.branch, body: parsed.body, policy }));
   }
   return out;
 }
