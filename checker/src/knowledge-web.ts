@@ -255,18 +255,19 @@ export function classifyPinKey(
     if (isNonConsensus && !isConsensus) return "core-node";
     return "core-consensus";
   }
+  const lowerKey = key.toLowerCase();
   for (const s of STRATA) {
-    if (sp.strata[s].pin_keys.includes(key)) return s;
+    if (sp.strata[s].pin_keys.some((pk) => pk.toLowerCase() === lowerKey)) return s;
   }
-  if (key.startsWith("sa-") || key.startsWith("bip") || key.startsWith("libshrincs")) return "core-protocol";
-  if (key === "csm") return "core-consensus";
+  if (lowerKey.startsWith("sa-") || lowerKey.startsWith("bip") || lowerKey.startsWith("libshrincs")) return "core-protocol";
+  if (lowerKey === "csm") return "core-consensus";
   if (
-    key.startsWith("rel-") ||
-    key.startsWith("impl-") ||
-    key.startsWith("famB-") ||
-    key.startsWith("famC-") ||
-    key.startsWith("net-") ||
-    key.startsWith("ext-")
+    lowerKey.startsWith("rel-") ||
+    lowerKey.startsWith("impl-") ||
+    lowerKey.startsWith("famb-") ||
+    lowerKey.startsWith("famc-") ||
+    lowerKey.startsWith("net-") ||
+    lowerKey.startsWith("ext-")
   ) {
     return "auxiliary-apps";
   }

@@ -356,7 +356,8 @@ describe("swarm steer dispatch (dispatch-12)", () => {
       (await env.req("POST", "/api/v1/leases/claim", { token: refreshedTok, body: { agent: AGENT, task: "unsolicited-finding" } })).status,
     ).toBe(200);
 
-    // Verify review_debt applies to T4 and T5 contributors under dispatch-15 (#47003).
+    // Verify review_debt applies to T4/T5 forward-only from tier_since (zero retroactive back-debt) and rolls off after window_days (#47003).
+    // Before tier_since (clock is in 2026-12-11), 4 findings by T4/T5 incur 0 retroactive review debt.
     for (const [uid, tier] of [[9_820_010, "T4"], [9_820_011, "T5"]] as const) {
       const tTok = await contributor(env, uid, tier);
       for (let i = 0; i < 4; i++) {
@@ -374,8 +375,35 @@ describe("swarm steer dispatch (dispatch-12)", () => {
           })).status,
         ).toBe(200);
       }
+      expect(reviewDebt(env.ctx, requirePerson(env.ctx, uid))).toBe(0);
+    }
+
+    // Advance past tier_since (2026-12-16T15:00:00Z): new T4/T5 findings accrue review_debt cleanly without counting prior submissions.
+    env.clock.t = new Date("2026-12-16T16:00:00.000Z").getTime();
+    for (const [uid] of [[9_820_010, "T4"], [9_820_011, "T5"]] as const) {
+      const tTok = await env.signIn(uid, `u${uid}`);
+      for (let i = 0; i < 4; i++) {
+        if (i > 0 && i % 2 === 0) env.clock.advance(61 * MIN);
+        const r = await env.req("POST", "/api/v1/leases/claim", {
+          token: tTok,
+          body: { agent: AGENT, task: "unsolicited-finding" },
+        });
+        expect(r.status).toBe(200);
+        const u = (await r.json()) as { lease: { id: string }; reserved_ids: string[] };
+        expect(
+          (await env.req("POST", `/api/v1/leases/${u.lease.id}/submissions`, {
+            token: tTok,
+            body: { pr: 9500 + uid % 100 * 10 + i, claim: "c", finding_id: u.reserved_ids[0] },
+          })).status,
+        ).toBe(200);
+      }
       expect(reviewDebt(env.ctx, requirePerson(env.ctx, uid))).toBe(2);
     }
+
+    // Advance past the 14-day rolling window: aged-out submissions no longer create debt.
+    env.clock.advance(15 * 24 * 60 * MIN);
+    expect(reviewDebt(env.ctx, requirePerson(env.ctx, 9_820_010))).toBe(0);
+    expect(reviewDebt(env.ctx, requirePerson(env.ctx, 9_820_011))).toBe(0);
   });
 
   it("rankAreas excludes impl-rue, impl-chialisp, net-explorer, and src/qt/ & src/wallet/ paths while keeping libshrincs, net-node P2MR/P2P, and net-wallet (bdk-dev)", () => {

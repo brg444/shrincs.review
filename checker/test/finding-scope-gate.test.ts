@@ -442,8 +442,8 @@ describe("presubmit and shrincs-gate integration &maintainer bypass", () => {
   });
 });
 
-describe("finding mission-scope gate — Rule U (unsolicited-finding guardrails, #47003)", () => {
-  it("rejects unsolicited informational findings targeting auxiliary/external ecosystem repos while allowing low+ and core-protocol informational findings", () => {
+describe("finding mission-scope gate — Rule U1 (unsolicited external informational guardrail, #47003)", () => {
+  it("rejects unsolicited informational findings targeting external/inventory-only repos while allowing core-libraries (bdk-dev, rust-miniscript-dev), low+, assigned tasks, and core-protocol", () => {
     const auxInfo = {
       claimed_severity: "informational",
       finding_type: "docs",
@@ -455,6 +455,19 @@ describe("finding mission-scope gate — Rule U (unsolicited-finding guardrails,
     };
     expect(runScope(auxInfo).map((i) => i.rule)).toEqual(["finding.unsolicited-aux-informational"]);
 
+    // Case-insensitive real-repo target IDs (e.g. IMP-famc-quip without pins) are also caught.
+    expect(
+      runScope({
+        claimed_severity: "informational",
+        finding_type: "docs",
+        title: "Minor doc nit in QuipNetwork hashsigs-rs",
+        summary: "Doc typo.",
+        claim: "In IMP-famc-quip, README omits flag.",
+        targets: ["IMP-famc-quip"],
+        pins: [],
+      }).map((i) => i.rule),
+    ).toEqual(["finding.unsolicited-aux-informational"]);
+
     // Same finding submitted under an assigned TASK-* is permitted.
     expect(
       runScope({ ...auxInfo, task: "TASK-000123" }, "t/TASK-000123/7/FND-090001"),
@@ -462,6 +475,29 @@ describe("finding mission-scope gate — Rule U (unsolicited-finding guardrails,
 
     // Low+ unsolicited findings on auxiliary repos remain allowed.
     expect(runScope({ ...auxInfo, claimed_severity: "low", finding_type: "sec" })).toEqual([]);
+
+    // Core libraries (bdk-dev / net-wallet and rust-miniscript-dev / net-miniscript) remain allowed!
+    const bdkInfo = {
+      claimed_severity: "informational",
+      finding_type: "docs",
+      title: "Clarify P2MR descriptor comment in bdk-dev",
+      summary: "Doc note on P2MR wallet state handling.",
+      claim: "In COD-net-wallet-state, comment misstates counter advance order.",
+      targets: ["COD-net-wallet-state"],
+      pins: [{ pin: "PIN-R3-net-wallet", path: "src/wallet/mod.rs", blob: "a".repeat(40) }],
+    };
+    expect(runScope(bdkInfo)).toEqual([]);
+
+    const miniscriptInfo = {
+      claimed_severity: "informational",
+      finding_type: "docs",
+      title: "Clarify CHECKSIGMUX descriptor doc in rust-miniscript-dev",
+      summary: "Doc note on pk_mux fragment.",
+      claim: "In COD-net-miniscript-mux, doc comment omits leaf version 0xc2.",
+      targets: ["COD-net-miniscript-mux"],
+      pins: [{ pin: "PIN-R3-net-miniscript", path: "src/miniscript/mod.rs", blob: "a".repeat(40) }],
+    };
+    expect(runScope(miniscriptInfo)).toEqual([]);
 
     // Unsolicited informational findings on core-protocol (BIP-363 spec/proofs) remain allowed.
     const coreInfo = {
@@ -474,10 +510,9 @@ describe("finding mission-scope gate — Rule U (unsolicited-finding guardrails,
       pins: [{ pin: "PIN-R1-bip", path: "SHRINCS.md", blob: "a".repeat(40) }],
     };
     expect(runScope(coreInfo)).toEqual([]);
-  });
 
-  it("requires an evidence/ artifact for unsolicited impl-bug and vector-gap findings, but not for assigned tasks or sec/math findings", () => {
-    const baseBug = {
+    // Unsolicited impl-bug without an evidence/ file is NOT rejected (Rule U2 intentionally omitted).
+    const staticBug = {
       claimed_severity: "medium",
       finding_type: "impl-bug",
       title: "SHRINCS P2MR witness parser accepts trailing bytes",
@@ -486,67 +521,6 @@ describe("finding mission-scope gate — Rule U (unsolicited-finding guardrails,
       targets: ["COD-net-node-p2mr-witness"],
       pins: [{ pin: "PIN-R4-net-node", path: "src/script/p2mr.cpp", blob: "a".repeat(40) }],
     };
-    const mdBug = findingMd(baseBug);
-
-    // Without evidence/ file -> rejected.
-    expect(
-      checkFindingMissionScope(
-        { [FND_PATH]: mdBug },
-        [{ path: FND_PATH, status: "added", bytes: mdBug.length }],
-        policy,
-        { branch: parseBranch("t/unsolicited-finding/7/FND-090001") },
-      ).map((i) => i.rule),
-    ).toEqual(["finding.unsolicited-evidence-required"]);
-
-    // vector-gap without evidence/ -> rejected.
-    const mdVec = findingMd({ ...baseBug, finding_type: "vector-gap" });
-    expect(
-      checkFindingMissionScope(
-        { [FND_PATH]: mdVec },
-        [{ path: FND_PATH, status: "added", bytes: mdVec.length }],
-        policy,
-        { branch: parseBranch("t/unsolicited-finding/7/FND-090001") },
-      ).map((i) => i.rule),
-    ).toEqual(["finding.unsolicited-evidence-required"]);
-
-    // With an evidence/ artifact -> passes!
-    expect(
-      checkFindingMissionScope(
-        { [FND_PATH]: mdBug },
-        [
-          { path: FND_PATH, status: "added", bytes: mdBug.length },
-          { path: "findings/FND-090001/evidence/repro.py", status: "added", bytes: 128 },
-        ],
-        policy,
-        { branch: parseBranch("t/unsolicited-finding/7/FND-090001") },
-      ),
-    ).toEqual([]);
-
-    // Assigned task impl-bug without evidence/ -> not blocked by unsolicited rule.
-    const mdAssigned = findingMd({ ...baseBug, task: "TASK-000500" });
-    expect(
-      checkFindingMissionScope(
-        { [FND_PATH]: mdAssigned },
-        [{ path: FND_PATH, status: "added", bytes: mdAssigned.length }],
-        policy,
-        { branch: parseBranch("t/TASK-000500/7/FND-090001") },
-      ),
-    ).toEqual([]);
-
-    // Pure math/sec finding without evidence/ -> allowed.
-    const mdMath = findingMd({
-      ...baseBug,
-      finding_type: "math",
-      targets: ["SPC-fxmss"],
-      pins: [{ pin: "PIN-R1-bip", path: "SHRINCS.md", blob: "a".repeat(40) }],
-    });
-    expect(
-      checkFindingMissionScope(
-        { [FND_PATH]: mdMath },
-        [{ path: FND_PATH, status: "added", bytes: mdMath.length }],
-        policy,
-        { branch: parseBranch("t/unsolicited-finding/7/FND-090001") },
-      ),
-    ).toEqual([]);
+    expect(runScope(staticBug)).toEqual([]);
   });
 });

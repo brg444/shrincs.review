@@ -13,6 +13,11 @@ review_debt:
   free_findings: 3
   reviews_per_finding: 2
   applies_to_tiers: [T1, T2, T3, T4, T5]
+  window_days: 14
+  # Forward-only cutoff for newly included T4/T5 tiers so existing T4/T5 hunters are not hit with retroactive back-debt.
+  tier_since:
+    T4: "2026-12-16T15:00:00Z"
+    T5: "2026-12-16T15:00:00Z"
 newcomer_first_track: general
 # Review priority vs bulk lead-research (owner direction 2026-12-13, dispatch-6): finding-review tasks carry priority
 # 60 and rank ahead of directed questions and bulk lead-research. Bulk repo lead-research tasks are capped below 50
