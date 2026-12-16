@@ -187,7 +187,7 @@ describe("points-10 API hardening: settlement history, T2 null-result exclusion,
       env.ctx.db,
       "SELECT person, centipoints, event FROM ledger WHERE subject = 'TVS-830001'",
     );
-    expect(rows).toEqual([{ person: 8301, centipoints: 1200, event: "vectors-accepted" }]);
+    expect(rows).toEqual([{ person: 8301, centipoints: 1600, event: "vectors-accepted" }]);
   });
 
   it("blocks spoofed misalignment linkHit origin credit when the finding shares no concrete target or pin with the promoted GRV-*", () => {
@@ -235,6 +235,6 @@ describe("points-10 API hardening: settlement history, T2 null-result exclusion,
     };
     const outcomes = repo.findings.map((b) => deriveFinding(b, dctx));
     const credits = misalignmentFindingOriginCredit(env.ctx, repo, outcomes, env.ctx.policy.points as unknown as PointsPolicy);
-    expect(credits.map((c) => [c.person, c.subject, c.centipoints])).toEqual([[8401, "FND-840002", 45]]);
+    expect(credits.map((c) => [c.person, c.subject, c.centipoints])).toEqual([[8401, "FND-840002", 75]]);
   });
 });

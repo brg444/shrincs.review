@@ -473,7 +473,7 @@ describe("graveyard-mission effect/sql migration regressions", () => {
     expect([...desigs.keys()]).toEqual(["GRV-000001"]);
     expect(desigs.get("GRV-000001")?.verdict).toBe("invalid");
 
-    // Ledger received promotion bonus (300cp) to proposer and 0 upfront origin bonus under points-9.
+    // Ledger received promotion bonus (50cp under points-12) to proposer and 0 upfront origin bonus.
     const bonusRows = all<{ person: number; centipoints: number; event: string }>(
       env.ctx.db,
       "SELECT person, centipoints, event FROM ledger WHERE event IN (?, ?, ?) ORDER BY seq ASC",
@@ -482,7 +482,7 @@ describe("graveyard-mission effect/sql migration regressions", () => {
       MISALIGNMENT_ORIGIN_BONUS_EVENT,
     );
     expect(bonusRows.filter((r) => r.event === MISALIGNMENT_PROMOTED_EVENT)).toEqual([
-      { person: SCHNITZEL_ID, centipoints: 300, event: MISALIGNMENT_PROMOTED_EVENT },
+      { person: SCHNITZEL_ID, centipoints: 50, event: MISALIGNMENT_PROMOTED_EVENT },
     ]);
     expect(bonusRows.filter((r) => r.event === MISALIGNMENT_ORIGIN_BONUS_EVENT)).toEqual([]);
 
@@ -536,8 +536,8 @@ describe("graveyard-mission effect/sql migration regressions", () => {
     expect(drafts).toHaveLength(2);
     expect(drafts.every((d) => d.event === MISALIGNMENT_FINDING_ORIGIN_EVENT && d.note === "GRV-000001")).toBe(true);
     expect(drafts.map((d) => [d.person, d.centipoints])).toEqual([
-      [ORIG_AUTHOR_A, 375],
-      [ORIG_AUTHOR_B, 375],
+      [ORIG_AUTHOR_A, 625],
+      [ORIG_AUTHOR_B, 625],
     ]);
 
     // Full audit replay into a fresh DB reproduces all tables identically.

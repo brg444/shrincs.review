@@ -16,7 +16,7 @@ import { loadProtocolBuild } from "./protocol-build.ts";
 import { subjectsOf, type SubjectKey } from "./subject.ts";
 import {
   VELOCITY_MIN_HOURS, VELOCITY_MIN_ITEMS, classifySplitBucket, classifyTrackEvent, computePersonVelocity, computeWorkSplit,
-  isInPrizeWindow, isInRollingWindow, resolveRootEntry, rollingWindowSinceMs,
+  isInPrizeWindow, isInRollingWindow, isPrizeEligibleEntry, resolveRootEntry, rollingWindowSinceMs,
   type TrackKey, type WorkSplit,
 } from "./leaderboard-telemetry.ts";
 import {
@@ -1043,6 +1043,7 @@ export function risingBoard(window: WindowKey): RisingRow[] {
   const windowSplits = new Map<number, WorkSplit>();
   for (const e of snapshot.ledger) {
     if (!isRanked(e.person)) continue;
+    if (!isPrizeEligibleEntry(e.seq, ledgerBySeq)) continue;
     const at = Date.parse(e.at);
     if (at < since) {
       priorTotals.set(e.person, (priorTotals.get(e.person) ?? 0) + e.centipoints);
@@ -1374,6 +1375,7 @@ export function prizeStandings(startMs: number, endMs: number): PrizeStandingRow
   const byPerson = new Map<number, { entries: number; split: WorkSplit }>();
   for (const e of snapshot.ledger) {
     if (!isRanked(e.person)) continue;
+    if (!isPrizeEligibleEntry(e.seq, ledgerBySeq)) continue;
     const at = Date.parse(e.at);
     if (!Number.isFinite(at) || !isInPrizeWindow(at, startMs, endMs)) continue;
     const cur = byPerson.get(e.person) ?? {

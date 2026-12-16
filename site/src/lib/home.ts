@@ -16,6 +16,8 @@ export function areaName(s: Stratum): string {
 
 /** "SHRINCS itself": the specification and proofs, the consensus code and the node. Everything else is other software. */
 const SHRINCS_ITSELF: readonly Stratum[] = ["core-protocol", "core-consensus", "core-node"];
+/** The operator's SHRINCSNET node (consensus code + non-consensus node), distinct from the upstream BIP-363 specification. */
+const SHRINCSNET_NODE: readonly Stratum[] = ["core-consensus", "core-node"];
 /** The specification and its consensus code: where a serious finding would matter most. */
 const SPEC_AND_CONSENSUS: readonly Stratum[] = ["core-protocol", "core-consensus"];
 
@@ -28,6 +30,10 @@ export interface AcceptedFinding {
 export interface HomeResults {
   accepted: number;
   byArea: Record<Stratum, number>;
+  /** Accepted findings in the BIP-363 SHRINCS specification, reference implementation, and formal proofs (`core-protocol`). */
+  specAndProofs: number;
+  /** Accepted findings in the SHRINCSNET Bitcoin node (`core-consensus` + `core-node`). */
+  shrincsnetNode: number;
   shrincsItself: number;
   otherSoftware: number;
   /** Accepted high or critical findings in the specification or its consensus code. */
@@ -48,9 +54,13 @@ export function homeResults(accepted: readonly AcceptedFinding[], held: number):
     if (f.verified === "high" || f.verified === "critical") serious++;
     else if (f.verified === "medium") medium++;
   }
+  const specAndProofs = byArea["core-protocol"];
+  const shrincsnetNode = SHRINCSNET_NODE.reduce((s, a) => s + byArea[a], 0);
   return {
     accepted: accepted.length,
     byArea,
+    specAndProofs,
+    shrincsnetNode,
     shrincsItself: SHRINCS_ITSELF.reduce((s, a) => s + byArea[a], 0),
     otherSoftware: byArea["auxiliary-apps"],
     seriousInSpecAndConsensus: serious,
@@ -103,6 +113,8 @@ export function atlasLink(f: { area?: readonly Stratum[]; sev?: readonly Severit
 export const RESULTS_LINKS = {
   serious: atlasLink({ area: SPEC_AND_CONSENSUS, sev: ["critical", "high"], status: ["accepted"] }),
   medium: atlasLink({ area: SPEC_AND_CONSENSUS, sev: ["medium"], status: ["accepted"] }),
+  specAndProofs: atlasLink({ area: ["core-protocol"], status: ["accepted"] }),
+  shrincsnetNode: atlasLink({ area: SHRINCSNET_NODE, status: ["accepted"] }),
   shrincsItself: atlasLink({ area: SHRINCS_ITSELF, status: ["accepted"] }),
   otherSoftware: atlasLink({ area: ["auxiliary-apps"], status: ["accepted"] }),
   held: "/atlas/",

@@ -271,11 +271,11 @@ describe("Graveyard upgrade guardrail amnesty & Merkle staleness", () => {
     const ctx = defaultContext(policy, repoBefore);
     const pp = policy.points as unknown as PointsPolicy;
 
-    // 1. Before upgrade: GRV-000001 is accepted and pays 100 cp to author 42
+    // 1. Before upgrade: GRV-000001 is accepted and pays 80 cp (40 * 2.0x core-protocol under points-12) to author 42
     const derivedBefore = deriveAll(repoBefore, ctx);
     expect(derivedBefore.nodes["GRV-000001"]).toBe("accepted");
     const ledgerBefore = objectPoints(repoBefore, ctx, pp);
-    expect(ledgerBefore.find((e) => e.subject === "GRV-000001" && e.person === 42)?.centipoints).toBe(60);
+    expect(ledgerBefore.find((e) => e.subject === "GRV-000001" && e.person === 42)?.centipoints).toBe(80);
 
     // Build an authored TOP-* node referencing FND-000010 and GRV-000001
     const atlasBefore = buildKnowledgeAtlas(repoBefore, { policy, ctx, computeAllShas: true });
@@ -315,7 +315,7 @@ describe("Graveyard upgrade guardrail amnesty & Merkle staleness", () => {
 
     // AMNESTY: reconcileLedger produces ZERO clawbacks, reversals or object-rejected penalties against author 42!
     const ledgerAfter = objectPoints(repoAfter, defaultContext(policy, repoAfter), pp);
-    expect(ledgerAfter.find((e) => e.subject === "GRV-000001" && e.person === 42)?.centipoints).toBe(60);
+    expect(ledgerAfter.find((e) => e.subject === "GRV-000001" && e.person === 42)?.centipoints).toBe(80);
     expect(ledgerAfter.some((e) => e.event === "object-rejected")).toBe(false);
     expect(reconcileLedger(ledgerBefore, ledgerAfter, pp.version)).toEqual([]);
 

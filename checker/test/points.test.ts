@@ -103,13 +103,16 @@ describe("finding points (§9.2)", () => {
   });
 });
 
-describe("mission-aligned & adversarial-audit hardened policy (points-10, graded report credits in points-11)", () => {
-  it("the repository policy is points-11: mission-tier multipliers, symmetric Core refutation downside, 1-tier/2-tier overclaim haircuts, deliverable caps, and sliding 30-day pair cap", () => {
+describe("mission-aligned & adversarial-audit hardened policy (points-12)", () => {
+  it("the repository policy is points-12: steepened BIP-363 mission-tier multipliers, evidence bonus, aux low/info cap, graveyard mission daily cap, and adversarial hardening", () => {
     expect(real).toMatchObject({
-      version: "points-11",
+      version: "points-12",
       overclaim_one_tier_haircut: 0.85,
       overclaim_haircut: 0.7,
       scale_refutation_penalty_by_mission: true,
+      evidence_bonus_multiplier: 1.15,
+      aux_low_info_daily_cap: 300,
+      graveyard_mission_daily_cap: 600,
       guardrail_release: 0,
       graph_daily_cap: 2500,
       null_result_daily_cap: 600,
@@ -126,15 +129,17 @@ describe("mission-aligned & adversarial-audit hardened policy (points-10, graded
       review_mismatched_object: -75,
       vectors_by_outcome: 800,
       adapter_by_outcome: 2500,
+      misalignment_promoted: 50,
       misalignment_origin_bonus: 0,
-      misalignment_finding_origin_share: 0.15,
+      misalignment_finding_origin_share: 0.25,
       mission_multipliers: {
-        "core-protocol": 1.5,
-        "core-consensus": 1.5,
-        "core-node": 1.35,
-        "core-libraries": 1.1,
-        "auxiliary-apps": 0.75,
-        "inventory-only": 0.35,
+        "core-protocol": 2.0,
+        "core-consensus": 1.35,
+        "core-node": 1.0,
+        "core-libraries": 0.75,
+        "auxiliary-apps": 0.5,
+        "inventory-only": 0.05,
+        deprioritized: 0.05,
       },
       bug_report_accepted: { info: 25, low: 50, medium: 100, high: 200, critical: 300, blocker: 500, major: 300, feature: 200, minor: 150, cosmetic: 50 },
       security_report_accepted: { info: 25, low: 100, medium: 200, high: 300, critical: 500 },

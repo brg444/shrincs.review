@@ -44,7 +44,7 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
   it("preserves the 4 STRATA invariant while adding deprioritized (0.05x) to MISSION_TIERS and policy/points.yaml", () => {
     expect(STRATA).toEqual(["core-protocol", "core-consensus", "core-node", "auxiliary-apps"]);
     expect(MISSION_TIERS).toContain("deprioritized");
-    expect(pp.version).toBe("points-11");
+    expect(pp.version).toBe("points-12");
     expect(pp.mission_multipliers?.deprioritized).toBe(0.05);
     expect(DEFAULT_POINTS_POLICY.mission_multipliers?.deprioritized).toBe(0.05);
     expect(validatePointsPolicy(policy)).toEqual([]);
@@ -67,8 +67,8 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
         targets: [pinId],
         pins: [{ pin: pinId, path: "theorems/wots.v", blob: BLOB }],
       });
-      // 1600 * 1.50 = 2400 cp
-      expect(scored.finderCp).toBe(2400);
+      // 1600 * 2.00 = 3200 cp (points-12 core-protocol multiplier)
+      expect(scored.finderCp).toBe(3200);
     }
   });
 
@@ -268,8 +268,8 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
     expect(outRefuted.reduce((s, d) => s + d.centipoints, 0)).toBeLessThanOrEqual(0);
   });
 
-  it("preserves full core-consensus (1.50x) and core-node (1.35x) + 1.2x upgrade hazard bonus on genuine SHRINCS/P2MR/Tripwire/P-521 findings", () => {
-    // 1. CheckSignetBlockSolution omitting SCRIPT_VERIFY_P2MR -> core-consensus (1.50x * 1.20x = 2880 cp)
+  it("preserves full core-consensus (1.35x) and core-node (1.00x) + 1.2x upgrade hazard bonus on genuine SHRINCS/P2MR/Tripwire/P-521 findings", () => {
+    // 1. CheckSignetBlockSolution omitting SCRIPT_VERIFY_P2MR -> core-consensus (1.35x * 1.20x = 2592 cp)
     const signetP2mr = {
       title: "CheckSignetBlockSolution omits SCRIPT_VERIFY_P2MR when validating signet block challenges",
       summary: "Signet challenge verification executes VerifyScript without SCRIPT_VERIFY_P2MR.",
@@ -281,9 +281,9 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
     expect(isDeprioritizedWalletQtOrGenericCore(signetP2mr)).toBe(false);
     const clsSignet = classifyRecordMission({ id: "FND-200301", ...signetP2mr }, undefined, policy.strata, pp);
     expect(clsSignet.missionTier).toBe("core-consensus");
-    expect(scoreAcceptedFinding("FND-200301", signetP2mr).finderCp).toBe(2880);
+    expect(scoreAcceptedFinding("FND-200301", signetP2mr).finderCp).toBe(2592);
 
-    // 2. TRUC_CHILD_MAX_VSIZE blocking stateless SHRINCS spends -> core-node (1.35x * 1.20x = 2592 cp on discrepancy)
+    // 2. TRUC_CHILD_MAX_VSIZE blocking stateless SHRINCS spends -> core-node (1.00x * 1.20x = 1920 cp on discrepancy)
     const trucShrincs = {
       finding_type: "discrepancy",
       title: "TRUC_CHILD_MAX_VSIZE (1000 vB) blocks single-input stateless SHRINCS v3 fee-bumping",
@@ -295,9 +295,9 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
     expect(isDeprioritizedWalletQtOrGenericCore(trucShrincs)).toBe(false);
     const clsTruc = classifyRecordMission({ id: "FND-200302", ...trucShrincs }, undefined, policy.strata, pp);
     expect(clsTruc.missionTier).toBe("core-node");
-    expect(scoreAcceptedFinding("FND-200302", trucShrincs).finderCp).toBe(2592);
+    expect(scoreAcceptedFinding("FND-200302", trucShrincs).finderCp).toBe(1920);
 
-    // 3. P2MR 91 vB change output fee underestimation in src/wallet/spend.cpp -> core-node + node-reference-wallet + SHRINCS nexus (1.35x * 1.20x = 2592 cp)
+    // 3. P2MR 91 vB change output fee underestimation in src/wallet/spend.cpp -> core-node + node-reference-wallet + SHRINCS nexus (1.00x * 1.20x = 1920 cp)
     const p2mrWalletFee = {
       title: "CreateTransactionInternal underestimates P2MR 91 vB change output spend cost in coin selection",
       summary: "Wallet change fee estimation assumes P2TR keypath weight instead of P2MR 0xc2 SHRINCS witness weight.",
@@ -309,9 +309,9 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
     const clsWallet = classifyRecordMission({ id: "FND-200303", ...p2mrWalletFee }, undefined, policy.strata, pp);
     expect(clsWallet.missionTier).toBe("core-node");
     expect(clsWallet.sublayer).toBe("node-reference-wallet");
-    expect(scoreAcceptedFinding("FND-200303", p2mrWalletFee).finderCp).toBe(2592);
+    expect(scoreAcceptedFinding("FND-200303", p2mrWalletFee).finderCp).toBe(1920);
 
-    // 4. MAX_PEER_TX_REQUEST_IN_FLIGHT=100 causing 39 MB SHRINCS retry storms -> core-node + node-resource-monitoring (1.35x * 1.20x = 2592 cp)
+    // 4. MAX_PEER_TX_REQUEST_IN_FLIGHT=100 causing 39 MB SHRINCS retry storms -> core-node + node-resource-monitoring (1.00x * 1.20x = 1920 cp)
     const p2pShrincs = {
       title: "Count-only MAX_PEER_TX_REQUEST_IN_FLIGHT=100 causes 39 MB SHRINCS retry storms",
       summary: "100 in-flight 390 KB SHRINCS transactions exceed 60s GETDATA_TX_INTERVAL on constrained links.",
@@ -323,11 +323,11 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
     const clsP2p = classifyRecordMission({ id: "FND-200304", ...p2pShrincs }, undefined, policy.strata, pp);
     expect(clsP2p.missionTier).toBe("core-node");
     expect(clsP2p.sublayer).toBe("node-resource-monitoring");
-    expect(scoreAcceptedFinding("FND-200304", p2pShrincs).finderCp).toBe(2592);
+    expect(scoreAcceptedFinding("FND-200304", p2pShrincs).finderCp).toBe(1920);
   });
 
-  it("never deprioritizes bdk-dev (IMP-net-wallet, COD-net-wallet-*) or rust-miniscript-dev (core-libraries 1.10x)", () => {
-    // Generic bdk-dev bug on src/wallet/mod.rs without mentioning "shrincs" in claim still stays core-libraries (1.10x = 1760 cp)!
+  it("never deprioritizes bdk-dev (IMP-net-wallet, COD-net-wallet-*) or rust-miniscript-dev (core-libraries 0.75x)", () => {
+    // Generic bdk-dev bug on src/wallet/mod.rs without mentioning "shrincs" in claim still stays core-libraries (0.75x = 1200 cp)!
     const bdkGeneric = {
       title: "Wallet::try_finalize_psbt_with key-origin fallback skips script_pubkey match",
       summary: "In bdk-dev src/wallet/mod.rs, derive_from_psbt_input matches bip32_derivation without checking script_pubkey.",
@@ -338,9 +338,9 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
     expect(isDeprioritizedWalletQtOrGenericCore(bdkGeneric)).toBe(false);
     const clsBdk = classifyRecordMission({ id: "FND-200401", ...bdkGeneric }, undefined, policy.strata, pp);
     expect(clsBdk.missionTier).toBe("core-libraries");
-    expect(scoreAcceptedFinding("FND-200401", bdkGeneric).finderCp).toBe(1760);
+    expect(scoreAcceptedFinding("FND-200401", bdkGeneric).finderCp).toBe(1200);
 
-    // bdk-dev COD-net-wallet-state (state/counter/psbt upgrade hazard: 1.10x * 1.20x = 2112 cp)
+    // bdk-dev COD-net-wallet-state (state/counter/psbt upgrade hazard: 0.75x * 1.20x = 1440 cp)
     const bdkState = {
       title: "Wallet::finalize_psbt leaks P2MR & 0xc2 trees and desynchronizes FXMSS state counter",
       summary: "State store advances counter before PSBT finalization check succeeds.",
@@ -351,9 +351,9 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
     expect(isDeprioritizedWalletQtOrGenericCore(bdkState)).toBe(false);
     const clsBdkState = classifyRecordMission({ id: "FND-200402", ...bdkState }, undefined, policy.strata, pp);
     expect(clsBdkState.missionTier).toBe("core-libraries");
-    expect(scoreAcceptedFinding("FND-200402", bdkState).finderCp).toBe(2112);
+    expect(scoreAcceptedFinding("FND-200402", bdkState).finderCp).toBe(1440);
 
-    // rust-miniscript-dev stays core-libraries (1.10x = 1760 cp)
+    // rust-miniscript-dev stays core-libraries (0.75x = 1200 cp)
     const miniscriptCase = {
       title: "Descriptor lifting drops timelock branch normalization",
       summary: "Semantic policy normalization erases older() sibling.",
@@ -363,6 +363,6 @@ describe("Bitcoin Core Qt/GUI, generic C++ wallet, unpinned Core deprioritizatio
     };
     expect(isDeprioritizedWalletQtOrGenericCore(miniscriptCase)).toBe(false);
     expect(classifyRecordMission({ id: "FND-200403", ...miniscriptCase }, undefined, policy.strata, pp).missionTier).toBe("core-libraries");
-    expect(scoreAcceptedFinding("FND-200403", miniscriptCase).finderCp).toBe(1760);
+    expect(scoreAcceptedFinding("FND-200403", miniscriptCase).finderCp).toBe(1200);
   });
 });

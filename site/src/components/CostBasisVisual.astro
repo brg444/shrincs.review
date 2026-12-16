@@ -37,20 +37,25 @@ const stage1Rows = severities.map((s, idx) => {
   return { ...s, y: 24 + idx * 25, pos, neg: -(neg), posW, negW };
 });
 
-// Stage 2 horizontal multiplier bars (viewBox 380 x 182): bar origin x = 152, 1.00x = 76px, 1.80x = 137px.
+// Stage 2 horizontal multiplier bars (viewBox 380 x 182): bar origin x = 152, scaled to peakMult <= 136px.
 const S2_X0 = 152;
-const S2_UNIT = 76; // pixels per 1.00x
-const invMult = typeof pts.mission_multipliers?.["inventory-only"] === "number" ? pts.mission_multipliers["inventory-only"]! : 0.35;
+const invMult = typeof pts.mission_multipliers?.["inventory-only"] === "number" ? pts.mission_multipliers["inventory-only"]! : 0.05;
 const hazardMult = typeof pts.upgrade_hazard_bonus?.multiplier === "number" ? pts.upgrade_hazard_bonus.multiplier : 1.2;
-const topMult = missionBoardMultiplier("core-protocol");
+const protoMult = missionBoardMultiplier("core-protocol");
+const consensusMult = missionBoardMultiplier("core-consensus");
+const nodeMult = missionBoardMultiplier("core-node");
+const libMult = missionBoardMultiplier("core-libraries");
+const auxMult = missionBoardMultiplier("auxiliary-apps");
+const topMult = Math.max(protoMult, consensusMult);
 const peakMult = Number((topMult * hazardMult).toFixed(2));
+const S2_UNIT = Math.min(76, Math.floor(136 / Math.max(1, peakMult)));
 
 const stage2Rows = [
-  { label: "Spec & proofs", mult: missionBoardMultiplier("core-protocol"), tone: "accent" },
-  { label: "Core consensus", mult: missionBoardMultiplier("core-consensus"), tone: "accent" },
-  { label: "Core node & wallet", mult: missionBoardMultiplier("core-node"), tone: "good" },
-  { label: "Core libraries", mult: missionBoardMultiplier("core-libraries"), tone: "good" },
-  { label: "External ecosystem", mult: missionBoardMultiplier("auxiliary-apps"), tone: "muted" },
+  { label: "Spec & proofs", mult: protoMult, tone: "accent" },
+  { label: "Core consensus", mult: consensusMult, tone: "accent" },
+  { label: "Core node & wallet", mult: nodeMult, tone: "good" },
+  { label: "Core libraries", mult: libMult, tone: "good" },
+  { label: "External ecosystem", mult: auxMult, tone: "muted" },
   { label: "Inventory-only pins", mult: invMult, tone: "spent" },
 ].map((r, idx) => ({
   ...r,
@@ -134,7 +139,7 @@ const breadthMax = formatPoints(pts.breadth_bonus?.deep_four_strata ?? 1500);
     <div class="cb-stage" data-cb-stage="mission">
       <h3>2. Bitcoin soft-fork critical path</h3>
       <p class="cb-desc">Positive awards scale by proximity to SHRINCS consensus activation, Bitcoin Core P2P relay, resource bounds, and reference wallet safety; refutation penalties scale up on Core strata (1.00x floor).</p>
-      <svg class="cb-svg" viewBox="0 0 380 182" role="img" aria-label="Mission perimeter multipliers from 0.35x inventory-only up to 1.50x consensus and 1.80x soft-fork blockers">
+      <svg class="cb-svg" viewBox="0 0 380 182" role="img" aria-label={`Mission perimeter multipliers from ${invMult.toFixed(2)}x inventory-only up to ${topMult.toFixed(2)}x spec and ${peakMult.toFixed(2)}x soft-fork blockers`}>
         <text x={s2Ref1x} y="13" class="cb-svg-mono cb-svg-muted cb-mid">1.00x base</text>
         <line x1={s2Ref1x} y1="17" x2={s2Ref1x} y2="176" class="cb-axis-dash" />
         {stage2Rows.map((r) => (
@@ -151,8 +156,8 @@ const breadthMax = formatPoints(pts.breadth_bonus?.deep_four_strata ?? 1500);
         </g>
       </svg>
       <ul class="cb-facts">
-        <li><span class="cb-k">Priority 1–2 focus:</span> Consensus &amp; spec (<span class="mono">1.50x</span>), Core P2P/resource/wallet (<span class="mono">1.35x</span>)</li>
-        <li><span class="cb-k">Ecosystem coverage:</span> Core libraries (<span class="mono">1.10x</span>) &amp; external crates (<span class="mono">0.75x</span>) stay well funded</li>
+        <li><span class="cb-k">Priority 1–2 focus:</span> Spec &amp; proofs (<span class="mono">{protoMult.toFixed(2)}x</span>), Core consensus (<span class="mono">{consensusMult.toFixed(2)}x</span>), Core node (<span class="mono">{nodeMult.toFixed(2)}x</span>)</li>
+        <li><span class="cb-k">Ecosystem coverage:</span> Core libraries (<span class="mono">{libMult.toFixed(2)}x</span>) &amp; external crates (<span class="mono">{auxMult.toFixed(2)}x</span>) stay bounded</li>
       </ul>
     </div>
 

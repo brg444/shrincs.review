@@ -3,18 +3,21 @@
 // 1. Dedicated Schnitzel-only (`SCHNITZEL_ID = 750999`) batch queue over merged `graveyard/GRV-*.md` records in
 //    ascending ID order, excluding Schnitzel's own prior graveyard records and auto-enrolling newly merged `GRV-*`
 //    records on `importRepo`.
-// 2. Each completed cross-check pays Schnitzel 25 centipoints (`graveyard-mission-check`, matching
-//    `policy/points.yaml` `review_matched_object`, uncapped).
+// 2. Each completed cross-check pays `graveyard-mission-check` (scaled by min(1, missionMultiplier) and capped per
+//    UTC day by `policy/points.yaml` `graveyard_mission_daily_cap`).
 // 3. When Schnitzel flags a graveyard record as `misalignment`, the API opens a `MIS-*` record (`state = 'verifying'`)
-//    and a priority-98, 5-slot `lead-research` task (`<MIS-id>#misalignment`) pre-held from guardrailed models
-//    (`held_from_model_pattern`: Anthropic/OpenAI), so only open-weight models and Gemini claim it.
+//    and a priority-40, 5-slot `lead-research` task (`<MIS-id>#misalignment`) pre-held from guardrailed models
+//    (`held_from_model_pattern`: Anthropic/OpenAI), so only open-weight models and Gemini claim it without starving
+//    finding reviews (60) or directed questions (50+).
 // 4. Any `guardrail` release on a `#misalignment` verification lease is disregarded (logged, never counted toward the
 //    5 checks, slot re-opened). Once 5 non-guardrail independent checks complete, `>= 3` confirmations promote the
 //    misalignment (`state = 'promoted'`), surface it on `/api/v1/misalignments` and maintainer advisory alerts,
-//    dispute/reject the original `GRV-*` record in `deriveNodeStatus`, and pay Schnitzel bonus lead credit (300 cp).
+//    dispute/reject the original `GRV-*` record in `deriveNodeStatus`, and pay `misalignment_promoted` credit.
 import {
+  classifyRecordMission,
   envelope,
   isAmnestyPromotedGraveyard,
+  missionMultiplier,
   newBoundary,
   roundHalfEven,
   splitHalfEven,
@@ -83,7 +86,9 @@ function execSql(
 }
 
 export const MISALIGNMENT_SUFFIX = "#misalignment";
-export const MISALIGNMENT_PRIORITY = 98;
+export const MISALIGNMENT_PRIORITY = 40;
+/** Graveyard `reason_code` values excluded from cross-check mission enrollment (#47005). */
+export const MISSION_EXCLUDED_REASONS: ReadonlySet<string> = new Set(["already-known", "wrong-assumption", "outside-model"]);
 export const MISALIGNMENT_REQUIRED_CHECKS = 5;
 export const MISALIGNMENT_PROMOTE_THRESHOLD = 3;
 export const MISSION_LEASE_PREFIX = "GML";
@@ -124,6 +129,60 @@ function missionCheckCentipoints(ctx: Ctx): number {
   return Number.isInteger(v) && v >= 0 ? v : 25;
 }
 
+function missionCheckDailyCap(ctx: Ctx): number | null {
+  const pts = ctx.policy.points as Record<string, unknown>;
+  const raw = pts.graveyard_mission_daily_cap;
+  if (raw === undefined || raw === null) return null;
+  const v = Number(raw);
+  return Number.isInteger(v) && v >= 0 ? v : null;
+}
+
+function missionExcludedPinKeys(ctx: Ctx): Set<string> {
+  const keys = new Set<string>();
+  const dispatchReplenish = (ctx.policy.dispatch as { replenish?: { excluded_pin_keys?: unknown } } | undefined)?.replenish;
+  if (Array.isArray(dispatchReplenish?.excluded_pin_keys)) {
+    for (const k of dispatchReplenish.excluded_pin_keys) {
+      if (typeof k === "string" && k.length > 0) keys.add(k);
+    }
+  }
+  for (const k of ctx.policy.strata?.inventory_only_pin_keys ?? []) keys.add(k);
+  const pp = ctx.policy.points as Partial<PointsPolicy>;
+  for (const k of pp.inventory_only_pins ?? []) keys.add(k);
+  return keys;
+}
+
+function isGraveyardExcludedByPins(rec: RecordFile<GraveyardFrontMatter>, excludedPins: ReadonlySet<string>): boolean {
+  if (excludedPins.size === 0) return false;
+  const pinIds = pinIdsOf(rec.data);
+  if (pinIds.length === 0) return false;
+  const pinKeys = pinIds
+    .map((pid) => pid.replace(/^PIN-(?:R\d+|EXT)-/, ""))
+    .filter((k) => k.length > 0);
+  return pinKeys.length > 0 && pinKeys.every((k) => excludedPins.has(k));
+}
+
+function missionCheckAwardForRecord(ctx: Ctx, baseCp: number, rec: RecordFile<GraveyardFrontMatter> | undefined): number {
+  if (baseCp <= 0) return 0;
+  if (!rec) return baseCp;
+  const pp = ctx.policy.points as Partial<PointsPolicy>;
+  const cls = classifyRecordMission(
+    {
+      id: rec.data.id,
+      pins: rec.data.pins,
+      links: rec.data.links,
+      subject: rec.data.subject,
+      title: rec.data.title,
+      summary: rec.data.summary,
+    },
+    undefined,
+    ctx.policy.strata,
+    pp,
+  );
+  // Keep Core checks at 1.0x baseCp (no upward inflation) while scaling auxiliary/inventory checks down.
+  const mult = Math.min(1, missionMultiplier(pp, cls.missionTier));
+  return roundHalfEven(baseCp * mult);
+}
+
 function misalignmentPromotedCentipoints(ctx: Ctx): number {
   const pts = ctx.policy.points as Record<string, unknown>;
   const v = Number(pts.misalignment_promoted ?? pts.lead_produced_finding ?? 300);
@@ -159,7 +218,7 @@ export interface MissionItemRow {
   subject: string | null;
   authors: string;
   original_model: string | null;
-  state: "pending" | "leased" | "confirmed" | "misaligned" | "excluded_own";
+  state: "pending" | "leased" | "confirmed" | "misaligned" | "excluded_own" | "excluded_scope";
   active_lease: string | null;
   verdict: "confirm" | "misalignment" | null;
   verdict_lease: string | null;
@@ -233,6 +292,7 @@ function repoGraveyardMap(ctx: Ctx): Map<string, RecordFile<GraveyardFrontMatter
 export function enrollGraveyardMission(ctx: Ctx, repo: RepoContent | null = ctx.repo): number {
   if (!repo) return 0;
   const now = iso(ctx.now());
+  const excludedPins = missionExcludedPinKeys(ctx);
   const sorted = [...repo.graveyard].sort((a, b) => (parseIdNumber(a.data.id) ?? 0) - (parseIdNumber(b.data.id) ?? 0) || a.data.id.localeCompare(b.data.id));
   return runSqlSync(
     ctx.db,
@@ -245,7 +305,9 @@ export function enrollGraveyardMission(ctx: Ctx, repo: RepoContent | null = ctx.
         const num = parseIdNumber(id) ?? 0;
         const authors = (Array.isArray(g.data.authors) ? g.data.authors : []).filter((a): a is number => typeof a === "number");
         const own = authors.includes(SCHNITZEL_ID);
-        const initialState: MissionItemRow["state"] = own ? "excluded_own" : "pending";
+        const reason = typeof g.data.reason_code === "string" ? g.data.reason_code : "";
+        const excludedScope = MISSION_EXCLUDED_REASONS.has(reason) || isGraveyardExcludedByPins(g, excludedPins);
+        const initialState: MissionItemRow["state"] = own ? "excluded_own" : excludedScope ? "excluded_scope" : "pending";
         const model = typeof (g.data.agent as { model?: unknown } | undefined)?.model === "string"
           ? String((g.data.agent as { model: string }).model)
           : null;
@@ -260,7 +322,7 @@ export function enrollGraveyardMission(ctx: Ctx, repo: RepoContent | null = ctx.
             authors = excluded.authors,
             original_model = excluded.original_model,
             state = CASE
-              WHEN excluded.state = 'excluded_own' AND graveyard_mission_items.state = 'pending' THEN 'excluded_own'
+              WHEN excluded.state IN ('excluded_own', 'excluded_scope') AND graveyard_mission_items.state = 'pending' THEN excluded.state
               ELSE graveyard_mission_items.state
             END
         `.raw) as SqliteRunResult;
@@ -404,12 +466,14 @@ export function graveyardMissionStatus(ctx: Ctx, person: number, requestId: stri
   const confirmed = counts.get("confirmed") ?? 0;
   const misaligned = counts.get("misaligned") ?? 0;
   const excludedOwn = counts.get("excluded_own") ?? 0;
+  const excludedScope = counts.get("excluded_scope") ?? 0;
   return {
     generated_at: iso(ctx.now()),
     holder: SCHNITZEL_ID,
-    total_enrolled: pending + leased + confirmed + misaligned + excludedOwn,
+    total_enrolled: pending + leased + confirmed + misaligned + excludedOwn + excludedScope,
     eligible_total: pending + leased + confirmed + misaligned,
     excluded_own: excludedOwn,
+    excluded_scope: excludedScope,
     pending,
     leased,
     confirmed,
@@ -512,6 +576,8 @@ export function claimMissionBatch(ctx: Ctx, person: number, body: Record<string,
       }
       const own = found.find((r) => r.state === "excluded_own");
       if (own) throw new ApiError("not-eligible", `own-work: ${own.grv_id}`);
+      const outOfScope = found.find((r) => r.state === "excluded_scope");
+      if (outOfScope) throw new ApiError("not-eligible", `out-of-scope: ${outOfScope.grv_id}`);
       const busy = found.find((r) => r.state !== "pending");
       if (busy) throw new ApiError("task-not-open", `${busy.grv_id}:${busy.state}`);
       items = found;
@@ -846,11 +912,19 @@ export function submitMissionVerdicts(ctx: Ctx, person: number, body: Record<str
   }
   const parsed = rawList.map((v) => parseOneVerdict(ctx, v));
   const grvMap = repoGraveyardMap(ctx);
-  const cp = missionCheckCentipoints(ctx);
+  const baseCp = missionCheckCentipoints(ctx);
+  const dailyCap = missionCheckDailyCap(ctx);
 
   return tx(ctx.db, () => {
     sweepExpiredMissionLeases(ctx, requestId);
     const nowIso = iso(ctx.now());
+    const utcDayStart = `${nowIso.slice(0, 10)}T00:00:00.000Z`;
+    let paidToday = dailyCap !== null
+      ? (queryOne<{ s: number | null }>(
+        ctx.db,
+        (sql) => sql`SELECT SUM(centipoints) AS s FROM ledger WHERE person = ${SCHNITZEL_ID} AND event = ${MISSION_CHECK_EVENT} AND at >= ${utcDayStart}`,
+      )?.s ?? 0)
+      : 0;
     const results: Record<string, unknown>[] = [];
 
     for (const v of parsed) {
@@ -920,8 +994,10 @@ export function submitMissionVerdicts(ctx: Ctx, person: number, body: Record<str
       );
 
       let paid = 0;
+      const itemCp = missionCheckAwardForRecord(ctx, baseCp, grvMap.get(item.grv_id));
+      const allowedCp = dailyCap !== null ? Math.max(0, Math.min(itemCp, dailyCap - paidToday)) : itemCp;
       if (
-        cp > 0 &&
+        allowedCp > 0 &&
         !queryOne<{ x: number }>(
           ctx.db,
           (sql) => sql`SELECT 1 AS x FROM ledger WHERE person = ${SCHNITZEL_ID} AND event = ${MISSION_CHECK_EVENT} AND subject = ${item.grv_id} LIMIT 1`,
@@ -929,12 +1005,13 @@ export function submitMissionVerdicts(ctx: Ctx, person: number, body: Record<str
       ) {
         postLedger(ctx, {
           person: SCHNITZEL_ID,
-          centipoints: cp,
+          centipoints: allowedCp,
           event: MISSION_CHECK_EVENT,
           subject: item.grv_id,
           ...(effectiveAgent ? { agent: effectiveAgent } : {}),
         }, "system:mission", requestId);
-        paid = cp;
+        paid = allowedCp;
+        paidToday += allowedCp;
       }
 
       if (v.decision === "confirm") {

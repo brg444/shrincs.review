@@ -92,6 +92,20 @@ const NULL_SPLIT_EVENTS = new Set([
   "misalignment-origin-bonus",
 ]);
 
+/** Single-account private-queue mission events excluded from public weekly BTC prize standings (#38124, #47005). */
+export const PRIVATE_MISSION_EVENTS: ReadonlySet<string> = new Set([
+  "graveyard-mission-check",
+  "misalignment-promoted",
+]);
+
+export function isPrizeEligibleEntry(
+  seq: number,
+  bySeq: ReadonlyMap<number, SnapshotLedgerEntry>,
+): boolean {
+  const orig = resolveRootEntry(seq, bySeq);
+  return !orig || !PRIVATE_MISSION_EVENTS.has(orig.event);
+}
+
 export function resolveRootEntry(
   seq: number,
   bySeq: ReadonlyMap<number, SnapshotLedgerEntry>,

@@ -315,12 +315,13 @@ test.describe("leaderboard", () => {
     for (const stage of ["base", "mission", "accuracy"]) {
       await expect(visual.locator(`[data-cb-stage='${stage}'] svg`)).toHaveCount(1);
     }
-    await expect(visual).toContainText("1.50x");
+    await expect(visual).toContainText("2.00x");
     await expect(visual).toContainText("1.35x");
-    await expect(visual).toContainText("1.10x");
+    await expect(visual).toContainText("1.00x");
     await expect(visual).toContainText("0.75x");
-    await expect(visual).toContainText("0.35x");
-    await expect(visual).toContainText("up to 1.80x");
+    await expect(visual).toContainText("0.50x");
+    await expect(visual).toContainText("0.05x");
+    await expect(visual).toContainText("up to 2.40x");
     const note = visual.locator("[data-cost-basis-note]");
     await expect(note).toContainText("change from time to time");
     await expect(note).toContainText("reconcile-adjust");

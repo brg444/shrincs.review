@@ -115,7 +115,7 @@ export const DEFAULT_STRATA_POLICY: StrataPolicy = {
 };
 
 export const DEFAULT_POINTS_POLICY: PointsPolicy = {
-  version: "points-11",
+  version: "points-12",
   finding_accepted: { informational: 50, low: 300, medium: 1600, high: 5000, critical: 10000 },
   finding_refuted: { informational: -200, low: -400, medium: -1000, high: -3000, critical: -6000 },
   duplicate_spam_penalty: -200,
@@ -138,17 +138,19 @@ export const DEFAULT_POINTS_POLICY: PointsPolicy = {
     { max_prior: null, multiplier: 0.25 },
   ],
   mission_multipliers: {
-    "core-protocol": 1.5,
-    "core-consensus": 1.5,
-    "core-node": 1.35,
-    "core-libraries": 1.1,
-    "auxiliary-apps": 0.75,
-    "inventory-only": 0.35,
+    "core-protocol": 2.0,
+    "core-consensus": 1.35,
+    "core-node": 1.0,
+    "core-libraries": 0.75,
+    "auxiliary-apps": 0.5,
+    "inventory-only": 0.05,
     deprioritized: 0.05,
   },
   core_library_pins: ["net-wallet", "net-miniscript"],
   inventory_only_pins: ["net-explorer"],
   upgrade_hazard_bonus: { multiplier: 1.2, min_severity: "medium" },
+  evidence_bonus_multiplier: 1.15,
+  aux_low_info_daily_cap: 300,
   review_matched_object: 25,
   review_matched_deliverable: 75,
   review_matched_object_refute: 150,
@@ -156,6 +158,7 @@ export const DEFAULT_POINTS_POLICY: PointsPolicy = {
   review_mismatched_object: -75,
   object_rejected_penalty: { graveyard: -300, graph: -300, deliverable: -800 },
   graveyard_mission_check: 25,
+  graveyard_mission_daily_cap: 600,
   null_result_accepted: 40,
   null_result_daily_cap: 600,
   null_result_target_decay: [
@@ -181,9 +184,9 @@ export const DEFAULT_POINTS_POLICY: PointsPolicy = {
   answer_daily_cap: 400,
   question_promoted: 100,
   lead_produced_finding: 350,
-  misalignment_promoted: 300,
+  misalignment_promoted: 50,
   misalignment_origin_bonus: 0,
-  misalignment_finding_origin_share: 0.15,
+  misalignment_finding_origin_share: 0.25,
   follow_up_credit: 100,
   question_batch_full: 125,
   breadth_bonus: {
@@ -446,6 +449,8 @@ export function validatePointsPolicy(policy: Policy): Issue[] {
     "null_result_daily_cap",
     "failed_refutation_daily_cap",
     "deliverable_daily_cap",
+    "graveyard_mission_daily_cap",
+    "aux_low_info_daily_cap",
     "review_matched_deliverable",
     "review_matched_object_refute",
     "review_matched_deliverable_refute",
@@ -455,6 +460,12 @@ export function validatePointsPolicy(policy: Policy): Issue[] {
     const v = raw[capKey];
     if (v !== undefined && (typeof v !== "number" || !Number.isInteger(v) || v < 0)) {
       out.push(err(pPath, "points.policy-shape", `${capKey}: must be a non-negative integer`));
+    }
+  }
+  if (raw.evidence_bonus_multiplier !== undefined) {
+    const v = raw.evidence_bonus_multiplier;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 1 || v > 2) {
+      out.push(err(pPath, "points.policy-shape", "evidence_bonus_multiplier: must be a finite number in [1, 2]"));
     }
   }
   if (raw.accept_review_pool_max_multiples !== undefined) {

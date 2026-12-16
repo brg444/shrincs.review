@@ -194,6 +194,8 @@ export interface FindingPointsOptions {
   locusIndex?: LocusIndex;
   /** Shared per-(author|anchorTarget) counter of prior accepted informational/low findings (`points-9`). */
   priorLowByAuthorAnchor?: Map<string, number>;
+  /** Shared per-(author|YYYY-MM-DD) centipoints used under `aux_low_info_daily_cap` (`points-12`). */
+  usedAuxLowInfoToday?: Map<string, number>;
   /** Shared sliding 30-day `(reviewer|author)` payout timestamps (`points-10`). */
   paidTimestamps?: Map<string, number[]>;
 }
@@ -323,12 +325,23 @@ export function findingPoints(bundle: FindingBundle, outcome: FindingOutcome, pp
       const haircut = typeof rawHaircut === "number" && rawHaircut > 0 && rawHaircut <= 1 ? rawHaircut : 1;
       const overclaimed = sevGap >= 2 || (sevGap === 1 && haircut < 1);
       const hazardMult = isUpgradeHazardFinding(f, s, cls, pp) ? (pp.upgrade_hazard_bonus?.multiplier ?? 1) : 1;
-      const finderAward = roundHalfEven(pp.finding_accepted[s] * mMult * hazardMult * haircut);
+      const evidenceMult = (SEV_RANK[s] ?? 0) >= SEV_RANK.low &&
+        bundle.evidence.length > 0 &&
+        typeof pp.evidence_bonus_multiplier === "number" &&
+        pp.evidence_bonus_multiplier > 1
+        ? pp.evidence_bonus_multiplier
+        : 1;
+      const finderAward = roundHalfEven(pp.finding_accepted[s] * mMult * hazardMult * evidenceMult * haircut);
       const baseReviewAward = roundHalfEven(pp.review_matched_accept[s] * mMult);
       const calibBonus = overclaimed && typeof pp.review_calibration_bonus === "number" && pp.review_calibration_bonus > 0
         ? roundHalfEven(pp.review_calibration_bonus * mMult)
         : 0;
       const isLowOrInfo = (SEV_RANK[s] ?? 0) <= SEV_RANK.low;
+      const isAuxLowInfoCapped = isLowOrInfo &&
+        (cls.missionTier === "auxiliary-apps" || cls.missionTier === "inventory-only" || cls.missionTier === "deprioritized") &&
+        typeof pp.aux_low_info_daily_cap === "number" &&
+        pp.aux_low_info_daily_cap >= 0;
+      const findingDay = typeof f.created === "string" && f.created.length >= 10 ? f.created.slice(0, 10) : "unknown";
       const anchors = cls.anchorTargets.length > 0 ? cls.anchorTargets : [cls.anchorTarget];
       splitHalfEven(finderAward, shares.map((sh) => sh.weight)).forEach((baseCp, i) => {
         const person = shares[i]?.person;
@@ -342,6 +355,14 @@ export function findingPoints(bundle: FindingBundle, outcome: FindingOutcome, pp
             priorMap.set(key, (priorMap.get(key) ?? 0) + 1);
           }
           cp = roundHalfEven(baseCp * lowFindingDecayMultiplier(prior, pp));
+        }
+        if (isAuxLowInfoCapped && cp > 0) {
+          const cap = pp.aux_low_info_daily_cap!;
+          const dayKey = `${person}|${findingDay}`;
+          const usedMap = opts.usedAuxLowInfoToday;
+          const already = usedMap?.get(dayKey) ?? 0;
+          cp = Math.max(0, Math.min(cp, cap - already));
+          usedMap?.set(dayKey, already + cp);
         }
         if (cp !== 0) out.push({ person, centipoints: cp, event: "finding-accepted", subject: f.id, policy_version: v });
       });
@@ -1263,6 +1284,7 @@ export function pointsForOutcomes(
   const sp = strataPolicy(opts.ctx.policy);
   const locusIndex = opts.locusIndex ?? (opts.repo ? buildLocusIndex(opts.repo, sp) : undefined);
   const priorLowByAuthorAnchor = opts.priorLowByAuthorAnchor ?? new Map<string, number>();
+  const usedAuxLowInfoToday = opts.usedAuxLowInfoToday ?? new Map<string, number>();
   const paidTimestamps = opts.paidTimestamps ?? new Map<string, number[]>();
   const dupTimestampsByPerson = new Map<number, number[]>();
   const ordered = [...outcomes].sort((a, b) => {
@@ -1288,7 +1310,7 @@ export function pointsForOutcomes(
         return base + recent;
       },
     };
-    out.push(...findingPoints(b, o, pp, { ...opts, history, locusIndex, priorLowByAuthorAnchor, paidTimestamps, canonicalReceivedAt: canon }, paid));
+    out.push(...findingPoints(b, o, pp, { ...opts, history, locusIndex, priorLowByAuthorAnchor, usedAuxLowInfoToday, paidTimestamps, canonicalReceivedAt: canon }, paid));
     if (o.state === "duplicate") {
       const finder = f.authors?.[0];
       const corroborates = canon !== undefined &&

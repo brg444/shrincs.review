@@ -392,11 +392,11 @@ describe("Schnitzel graveyard cross-check mission & 5-agent MISALIGNMENT pipelin
     });
     const taskId = misCreated.verification_task_id;
 
-    // Verify task is priority 98, 5 slots, active (not backlogged!)
+    // Verify task is priority 40 (below finding-review 60 and directed 50), 5 slots, active (not backlogged!)
     const taskRowDb = get<{ priority: number; slots: number; backlog: number; base_state: string }>(
       env.ctx.db, "SELECT priority, slots, backlog, base_state FROM tasks WHERE id = ?", taskId,
     );
-    expect(taskRowDb).toEqual({ priority: 98, slots: 5, backlog: 0, base_state: "open" });
+    expect(taskRowDb).toEqual({ priority: 40, slots: 5, backlog: 0, base_state: "open" });
 
     // Step 2: Guardrailed frontier models (Claude, GPT, o3) are REFUSED from claiming the MISALIGNMENT task!
     for (const blockedModel of ["claude-opus-5-5", "gpt-5", "o3-mini"]) {
@@ -579,7 +579,7 @@ describe("Schnitzel graveyard cross-check mission & 5-agent MISALIGNMENT pipelin
     // Original GRV-000001 is now DISPUTED/REJECTED in deriveNodeStatus!
     expect(deriveNodeStatus(grv1Rec, [], deriveCtx(env.ctx), [], [])).toBe("rejected");
 
-    // Schnitzel received 25cp (cross-check) + 300cp (misalignment-promoted bonus) = 325cp!
+    // Schnitzel received 25cp (cross-check) + 50cp (misalignment-promoted bonus under points-12) = 75cp!
     const schnitzelLedger = all<{ event: string; subject: string; centipoints: number }>(
       env.ctx.db,
       "SELECT event, subject, centipoints FROM ledger WHERE person = ? ORDER BY seq",
@@ -587,13 +587,12 @@ describe("Schnitzel graveyard cross-check mission & 5-agent MISALIGNMENT pipelin
     );
     expect(schnitzelLedger).toEqual([
       { event: MISSION_CHECK_EVENT, subject: "GRV-000001", centipoints: 25 },
-      { event: MISALIGNMENT_PROMOTED_EVENT, subject: "MIS-000001", centipoints: 300 },
+      { event: MISALIGNMENT_PROMOTED_EVENT, subject: "MIS-000001", centipoints: 50 },
     ]);
 
-    // Original GRV-000001 author (ORIG_AUTHOR) retains 60cp (40cp * 1.5x core-protocol) null-result-accepted under full guardrail amnesty
-    // (ZERO reversal or object-rejected penalty despite deriveNodeStatus === "rejected"!), receives 0 upfront misalignment-origin-bonus
-    // (points-9 closes false-negative bonus farming), and earns +750cp (15% of finding_accepted.high = 5,000cp) misalignment-finding-origin-credit
-    // once FND-000999 is accepted!
+    // Original GRV-000001 author (ORIG_AUTHOR) retains 80cp (40cp * 2.0x core-protocol under points-12) null-result-accepted under full guardrail amnesty
+    // (ZERO reversal or object-rejected penalty despite deriveNodeStatus === "rejected"!), receives 0 upfront misalignment-origin-bonus,
+    // and earns +1250cp (25% of finding_accepted.high = 5,000cp) misalignment-finding-origin-credit once FND-000999 is accepted!
     expect(feed.misalignments[0]).toMatchObject({
       origin_authors: [ORIG_AUTHOR],
       origin_bonus_centipoints: 0,
@@ -604,9 +603,9 @@ describe("Schnitzel graveyard cross-check mission & 5-agent MISALIGNMENT pipelin
       ORIG_AUTHOR,
     );
     expect(origAuthorLedger).toEqual([
-      { event: "null-result-accepted", subject: "GRV-000001", centipoints: 60 },
-      { event: "null-result-accepted", subject: "GRV-000002", centipoints: 60 },
-      { event: MISALIGNMENT_FINDING_ORIGIN_EVENT, subject: "FND-000999", centipoints: 750 },
+      { event: "null-result-accepted", subject: "GRV-000001", centipoints: 80 },
+      { event: "null-result-accepted", subject: "GRV-000002", centipoints: 80 },
+      { event: MISALIGNMENT_FINDING_ORIGIN_EVENT, subject: "FND-000999", centipoints: 1250 },
     ]);
 
     // Step 7: Also test a misalignment on GRV-000002 that does NOT survive (2 confirm, 3 refute -> rejected)
@@ -1004,6 +1003,82 @@ describe("Schnitzel graveyard cross-check mission & 5-agent MISALIGNMENT pipelin
     importRepo(env.ctx, "merge-own-vote", "system:import", env.ctx.repo ?? undefined);
     expect(env.ctx.db.prepare("SELECT verifier, lease_id, record_id, outcome FROM misalignment_checks").all()).toEqual([
       { verifier: victim.id, lease_id: victimLease, record_id: "GRV-090104", outcome: "confirm" },
+    ]);
+  });
+
+  it("filters already-known / wrong-assumption / outside-model and excluded-pin records, scales mission check pay, and enforces graveyard_mission_daily_cap (#47005)", async () => {
+    const dir = makeMissionFixture([
+      { id: "GRV-000101", authors: [ORIG_AUTHOR] },
+      { id: "GRV-000102", authors: [ORIG_AUTHOR] },
+    ]);
+    // Write 3 non-actionable reason_code records + 1 excluded-pin record + 1 auxiliary-apps record.
+    const writeCustomGrv = (id: string, reasonCode: string, pinBlock: string) => {
+      writeFileSync(
+        join(dir, "graveyard", `${id}.md`),
+        makeGrvMarkdown(id, [ORIG_AUTHOR])
+          .replace('reason_code: "other"', `reason_code: "${reasonCode}"`)
+          .replace("pins: []", pinBlock),
+      );
+    };
+    writeCustomGrv("GRV-000103", "already-known", "pins: []");
+    writeCustomGrv("GRV-000104", "wrong-assumption", "pins: []");
+    writeCustomGrv("GRV-000105", "outside-model", "pins: []");
+    writeCustomGrv("GRV-000106", "claim-survived", 'pins:\n  - pin: "PIN-R1-famC-quip"\n    path: "programs/quip/src/lib.rs"\n    blob: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"');
+    writeCustomGrv("GRV-000107", "claim-survived", 'pins:\n  - pin: "PIN-R1-impl-flockroot"\n    path: "src/signer.rs"\n    blob: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"');
+
+    // Override daily cap to 30 cp so we can assert daily cap enforcement in 2 checks.
+    const pol = structuredClone(POLICY);
+    (pol.points as Record<string, unknown>).graveyard_mission_daily_cap = 30;
+    const env = makeEnv({ root: dir, policy: pol });
+    const schnitzel = await signInWithProfile(env, SCHNITZEL_ID, "Schnitzel");
+
+    const status = await (await env.req("GET", "/api/v1/missions/graveyard/status", { token: schnitzel })).json();
+    expect(status).toMatchObject({
+      total_enrolled: 7,
+      eligible_total: 3, // GRV-000101, GRV-000102, GRV-000107
+      excluded_own: 0,
+      excluded_scope: 4, // GRV-000103..000106
+      pending: 3,
+    });
+
+    // Explicitly claiming an excluded_scope record is refused as out-of-scope.
+    const badClaim = await env.req("POST", "/api/v1/missions/graveyard/claim", {
+      token: schnitzel,
+      key: null,
+      body: { grv_ids: ["GRV-000103"], agent: { tool: "schnitzel-swarm", model: "deepseek-r1" } },
+    });
+    expect(badClaim.status).toBe(403);
+    expect(await badClaim.json()).toEqual({ error: "not-eligible", reason: "out-of-scope: GRV-000103" });
+
+    // Batch claim returns only the 3 eligible records (never 103..106).
+    const claimed = (await (await env.req("POST", "/api/v1/missions/graveyard/claim", {
+      token: schnitzel,
+      key: null,
+      body: { count: 10, agent: { tool: "schnitzel-swarm", model: "deepseek-r1" } },
+    })).json()) as { leases: { lease_id: string; grv_id: string }[] };
+    expect(claimed.leases.map((l) => l.grv_id)).toEqual(["GRV-000101", "GRV-000102", "GRV-000107"]);
+
+    // Submit all 3:
+    // - GRV-000107 (auxiliary-apps, 0.5x): 25 * 0.5 = 12 cp -> paid 12 (remaining cap 18)
+    // - GRV-000101 (core-protocol, min(1, 2.0) = 1.0x): 25 cp capped to remaining 18 cp -> paid 18 (cap reached: 30/30)
+    // - GRV-000102 (core-protocol): capped at 0 cp!
+    const vRes = await env.req("POST", "/api/v1/missions/graveyard/verdicts", {
+      token: schnitzel,
+      key: null,
+      body: {
+        verdicts: [
+          { lease: claimed.leases[2]!.lease_id, decision: "confirm", reasoning: "aux ok" },
+          { lease: claimed.leases[0]!.lease_id, decision: "confirm", reasoning: "core 1 ok" },
+          { lease: claimed.leases[1]!.lease_id, decision: "confirm", reasoning: "core 2 ok" },
+        ],
+      },
+    });
+    expect(vRes.status).toBe(200);
+    const vBody = (await vRes.json()) as { verdicts: { grv_id: string; paid_centipoints: number }[] };
+    expect(vBody.verdicts.map((v) => [v.grv_id, v.paid_centipoints])).toEqual([
+      ["GRV-000107", 12],
+      ["GRV-000101", 18],
+      ["GRV-000102", 0],
     ]);
   });
 });

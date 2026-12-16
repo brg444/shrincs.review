@@ -6,6 +6,7 @@ import {
   computePersonVelocity,
   computeWorkSplit,
   formatActiveSpan,
+  isPrizeEligibleEntry,
 } from "../src/lib/leaderboard-telemetry.ts";
 
 function entry(
@@ -109,5 +110,23 @@ describe("leaderboard joined date, velocity qualification, and work split", () =
     expect(formatActiveSpan(47.4)).toBe("47h");
     expect(formatActiveSpan(48)).toBe("2.0d");
     expect(formatActiveSpan(89.8)).toBe("3.7d");
+  });
+
+  it("excludes private graveyard-mission-check and misalignment-promoted events (and reversals of them) from public prize standings (#38124, #47005)", () => {
+    const entries = [
+      entry(1, 25, "graveyard-mission-check", "GRV-000001", "2026-12-16T01:00:00Z"),
+      entry(2, 50, "misalignment-promoted", "MIS-000001", "2026-12-16T02:00:00Z"),
+      entry(3, -25, "reversal", "GRV-000001", "2026-12-16T03:00:00Z", 1),
+      entry(4, 3200, "finding-accepted", "FND-000010", "2026-12-16T04:00:00Z"),
+      entry(5, 600, "review-matched", "FND-000010", "2026-12-16T05:00:00Z"),
+      entry(6, 1250, "misalignment-finding-origin-credit", "FND-000011", "2026-12-16T06:00:00Z"),
+    ];
+    const bySeq = new Map(entries.map((e) => [e.seq, e]));
+    expect(isPrizeEligibleEntry(1, bySeq)).toBe(false);
+    expect(isPrizeEligibleEntry(2, bySeq)).toBe(false);
+    expect(isPrizeEligibleEntry(3, bySeq)).toBe(false);
+    expect(isPrizeEligibleEntry(4, bySeq)).toBe(true);
+    expect(isPrizeEligibleEntry(5, bySeq)).toBe(true);
+    expect(isPrizeEligibleEntry(6, bySeq)).toBe(true);
   });
 });

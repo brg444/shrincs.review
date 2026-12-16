@@ -1,4 +1,8 @@
 # All values in centipoints (1 pt = 100 cp). 01 §9.2.
+# points-12 (2026-12-16): steepen BIP-363 (core-protocol) vs shrincsnet/auxiliary mission multipliers,
+# add evidence_bonus_multiplier (+15% on low+ findings with evidence/ artifacts) and aux_low_info_daily_cap
+# (300 cp/day on low/informational findings outside Core), cap graveyard_mission_check at 600 cp/UTC day,
+# lower misalignment_promoted (300 -> 50 cp), and raise misalignment_finding_origin_share (0.15 -> 0.25).
 # points-11 (2026-12-15): graded platform report credits (owner decision 2026-12-15, governance/bug-credits.yaml):
 # bug/feature credits graded info/low/medium/high/critical at 25/50/100/200/300 cp (legacy blocker..cosmetic grades kept
 # for entries granted before 2026-12-15), capped at bug_report_cap_7d per reporter in any rolling 7-day window; new
@@ -11,7 +15,7 @@
 # overclaims (0.70x on 2+ tiers), scales Core refutation penalties symmetrically by max(1, mission), makes rejected-object
 # refutations strictly zero-sum, excludes curated graph nodes and 0-share co-authors from +45 pt breadth milestones, keys
 # target saturation decay on the most-saturated cited anchor, and sets guardrail_release to 0.
-version: points-11
+version: points-12
 
 # Base finding & review schedules (1.0x reference before mission-tier multipliers on positive awards).
 finding_accepted: { informational: 50, low: 300, medium: 1600, high: 5000, critical: 10000 }
@@ -46,20 +50,21 @@ low_finding_target_decay:
   - { max_prior: 4, multiplier: 0.5 }
   - { max_prior: null, multiplier: 0.25 }
 
-# Bounded ~2x mission-tier priority gradient (resolved deterministically by Locus of Defect):
-#   1.50x — SHRINCS Spec, Reference & Formal Proofs (core-protocol) and Bitcoin Core Consensus (core-consensus)
-#   1.35x — Bitcoin Core Node: P2P, Block Propagation, Resource Monitoring & Reference Wallet (core-node)
-#   1.10x — Core Ecosystem Libraries (bdk-dev net-wallet, rust-miniscript-dev net-miniscript)
-#   0.75x — Broader External Ecosystem (auxiliary-apps 3rd-party crates, alt verifiers, research kits)
-#   0.35x — Inventory-only / non-review pins (net-explorer)
+# Mission-tier priority gradient (resolved deterministically by Locus of Defect, points-12):
+#   2.00x — SHRINCS BIP-363 Specification, Reference & Formal Proofs (core-protocol)
+#   1.35x — SHRINCSNET Bitcoin Core Consensus & CHECKSIGMUX (core-consensus)
+#   1.00x — SHRINCSNET Bitcoin Core Node: P2P, Block Propagation, Resource Monitoring & Wallet (core-node)
+#   0.75x — Core Ecosystem Libraries (bdk-dev net-wallet, rust-miniscript-dev net-miniscript)
+#   0.50x — Broader External Ecosystem (auxiliary-apps 3rd-party crates, alt verifiers, research kits)
+#   0.05x — Inventory-only / non-review pins (net-explorer, related-work/excluded pins)
 #   0.05x — Deprioritized desktop Qt/GUI, generic Bitcoin Core C++ wallet & unpinned non-SHRINCS upstream Core bugs
 mission_multipliers:
-  core-protocol: 1.5
-  core-consensus: 1.5
-  core-node: 1.35
-  core-libraries: 1.1
-  auxiliary-apps: 0.75
-  inventory-only: 0.35
+  core-protocol: 2.0
+  core-consensus: 1.35
+  core-node: 1.0
+  core-libraries: 0.75
+  auxiliary-apps: 0.5
+  inventory-only: 0.05
   deprioritized: 0.05
 core_library_pins: [net-wallet, net-miniscript]
 inventory_only_pins: [net-explorer]
@@ -69,6 +74,10 @@ inventory_only_pins: [net-explorer]
 upgrade_hazard_bonus:
   multiplier: 1.2
   min_severity: medium
+# +15% finder bonus on accepted low+ findings that attach concrete reproducer/test/diff artifacts under evidence/.
+evidence_bonus_multiplier: 1.15
+# Per-person, per-UTC-day cap on accepted informational/low findings outside Core (auxiliary-apps, inventory-only, deprioritized).
+aux_low_info_daily_cap: 300
 
 # Object reviews, fact-checking bounties & wrong-object penalties (curated graph nodes, deliverables & graveyard claims):
 # - Supporting reviews of accepted objects earn 0.25 pt (0.75 pt on TVS/ADP/EXP/DIG/TOP deliverables).
@@ -83,6 +92,7 @@ review_matched_deliverable_refute: 300
 review_mismatched_object: -75
 object_rejected_penalty: { graveyard: -300, graph: -300, deliverable: -800 }
 graveyard_mission_check: 25
+graveyard_mission_daily_cap: 600
 
 # Frontier-first null-result curve & daily cap: rewards uncovering fresh areas across P2P, wallet, consensus, and ecosystem
 # while preventing single-target volume farming. Scaled by mission_multipliers and capped per person per UTC acceptance day.
@@ -117,9 +127,9 @@ answer_accepted_badge: 400
 answer_daily_cap: 400
 question_promoted: 100
 lead_produced_finding: 350
-misalignment_promoted: 300
+misalignment_promoted: 50
 misalignment_origin_bonus: 0
-misalignment_finding_origin_share: 0.15
+misalignment_finding_origin_share: 0.25
 follow_up_credit: 100
 question_batch_full: 125
 

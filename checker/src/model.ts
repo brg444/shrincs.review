@@ -527,6 +527,8 @@ export interface PointsPolicy {
   object_rejected_penalty?: ObjectRejectedPenaltyPolicy;
   /** Per completed graveyard mission cross-check (graveyard-mission.ts). Optional. */
   graveyard_mission_check?: number;
+  /** Per-UTC-day cap on `graveyard-mission-check` centipoints (points-12). Optional: absent = uncapped. */
+  graveyard_mission_daily_cap?: number;
   /** Bonus paid on promoted graveyard misalignment (graveyard-mission.ts). Optional. */
   misalignment_promoted?: number;
   /** Upfront bonus to original GRV- authors on misalignment promotion (0 in points-9). Optional. */
@@ -542,6 +544,10 @@ export interface PointsPolicy {
   inventory_only_pins?: string[];
   /** Bonus multiplier on accepted medium+ findings addressing Bitcoin SHRINCS upgrade blockers (points-8). */
   upgrade_hazard_bonus?: UpgradeHazardBonusPolicy;
+  /** Finder award multiplier in [1, 2] on accepted low+ findings that include concrete `evidence/` artifacts (points-12). Optional. */
+  evidence_bonus_multiplier?: number;
+  /** Per-person, per-UTC-day cap on accepted informational/low findings outside Core (auxiliary-apps/inventory-only/deprioritized) (points-12). Optional. */
+  aux_low_info_daily_cap?: number;
   failed_refutation_accepted: number;
   failed_refutation_daily_cap?: number;
   null_result_accepted: number;

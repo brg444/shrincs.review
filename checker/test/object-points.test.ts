@@ -239,7 +239,7 @@ describe("deliverables (REQ-908)", () => {
         node("crosstest/adapters/ADP-impl-flockroot/ADP-impl-flockroot.md", "ADP-impl-flockroot", "adapter"),
         node("explainer/modules/EXP-01-a.md", "EXP-01-a", "explainer"),
         node("web/digests/DIG-000001.md", "DIG-000001", "web-digest"),
-        node("web/topics/TOP-core-protocol-a.md", "TOP-core-protocol-a", "web-topic"),
+        node("web/topics/TOP-core-protocol-a.md", "TOP-core-protocol-a", "web-topic", { authors: [2] }),
       ],
       graveyard: [grv("GRV-000001", "null-result"), grv("GRV-000002", "failed-refutation")],
       governance: {

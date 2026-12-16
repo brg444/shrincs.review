@@ -104,34 +104,34 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
       return findingPoints(b, deriveFinding(b, ctx()), pp, { ctx: ctx() });
     };
 
-    // Core Spec (1.50x): 1600 * 1.5 = 2400; discrepancy upgrade hazard (+20%): 2400 * 1.2 = 2880
+    // Core Spec (2.00x under points-12): 1600 * 2.0 = 3200; discrepancy upgrade hazard (+20%): 3200 * 1.2 = 3840
     const specPlain = mkAccepted({ targets: ["SPC-wots-c"], finding_type: "math" });
-    expect(specPlain.find((e) => e.event === "finding-accepted")?.centipoints).toBe(2400);
-    expect(specPlain.find((e) => e.event === "review-matched")?.centipoints).toBe(450);
+    expect(specPlain.find((e) => e.event === "finding-accepted")?.centipoints).toBe(3200);
+    expect(specPlain.find((e) => e.event === "review-matched")?.centipoints).toBe(600);
 
     const specDiscrepancy = mkAccepted({ targets: ["SPC-wots-c"], finding_type: "discrepancy" });
-    expect(specDiscrepancy.find((e) => e.event === "finding-accepted")?.centipoints).toBe(2880);
+    expect(specDiscrepancy.find((e) => e.event === "finding-accepted")?.centipoints).toBe(3840);
 
-    // Core Node P2P/propagation (1.35x * 1.20 upgrade hazard = 1.62x -> 1600 * 1.62 = 2592)
+    // Core Node P2P/propagation (1.00x * 1.20 upgrade hazard = 1.20x -> 1600 * 1.20 = 1920)
     const coreP2p = mkAccepted({
       targets: ["COD-net-node-p2p-relay"],
       links: [],
       pins: [{ pin: "PIN-R1-net-node", path: "src/net_processing.cpp", blob: BLOB }],
     });
-    expect(coreP2p.find((e) => e.event === "finding-accepted")?.centipoints).toBe(2592);
-    expect(coreP2p.find((e) => e.event === "review-matched")?.centipoints).toBe(405);
+    expect(coreP2p.find((e) => e.event === "finding-accepted")?.centipoints).toBe(1920);
+    expect(coreP2p.find((e) => e.event === "review-matched")?.centipoints).toBe(300);
 
-    // Core Libraries (1.10x): impl-bug on non-state file -> 1600 * 1.1 = 1760; state-counter file (+20%) -> 2112
+    // Core Libraries (0.75x): impl-bug on non-state file -> 1600 * 0.75 = 1200; state-counter file (+20%) -> 1440
     const coreLibPlain = mkAccepted({ targets: ["COD-net-wallet-verify"], links: [] });
-    expect(coreLibPlain.find((e) => e.event === "finding-accepted")?.centipoints).toBe(1760);
+    expect(coreLibPlain.find((e) => e.event === "finding-accepted")?.centipoints).toBe(1200);
     const coreLibState = mkAccepted({ targets: ["COD-net-wallet-state"], links: [] });
-    expect(coreLibState.find((e) => e.event === "finding-accepted")?.centipoints).toBe(2112);
+    expect(coreLibState.find((e) => e.event === "finding-accepted")?.centipoints).toBe(1440);
 
-    // External Ecosystem (0.75x): 1600 * 0.75 = 1200; Inventory-only (0.35x): 1600 * 0.35 = 560
+    // External Ecosystem (0.50x): 1600 * 0.50 = 800; Inventory-only (0.05x): 1600 * 0.05 = 80
     const aux = mkAccepted({ targets: ["COD-flockroot-verify"], links: [] });
-    expect(aux.find((e) => e.event === "finding-accepted")?.centipoints).toBe(1200);
+    expect(aux.find((e) => e.event === "finding-accepted")?.centipoints).toBe(800);
     const inv = mkAccepted({ targets: ["PIN-R1-net-explorer"], links: [] });
-    expect(inv.find((e) => e.event === "finding-accepted")?.centipoints).toBe(560);
+    expect(inv.find((e) => e.event === "finding-accepted")?.centipoints).toBe(80);
   });
 
   it("penalizes wrong finding reviews, boosts fact-checkers overturning false approvals (zero-sum bounded), and haircuts gross severity inflation", () => {
@@ -147,13 +147,13 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
       designation: () => ({ object: "FND-000201", verdict: "invalid", severity: null, duplicate_of: null, effect: "decides", confirmed: true, at: "2026-12-06T00:00:00Z" }),
     });
     const outRef = findingPoints(bRef, deriveFinding(bRef, cRef), pp, { ctx: cRef });
-    // Finder loses -1500 (-1000 * 1.5x Core mission scale in points-10); rubber-stamper 2 loses -500; total penalty = -2000.
-    // Core 1.5x perRefuter = 675 (2 * 675 = 1350) + overturnBonus (375) = 1725 <= 2000 -> [863, 862] to refuters 3 & 4!
-    expect(outRef.find((e) => e.person === 1 && e.event === "finding-refuted")?.centipoints).toBe(-1500);
+    // Finder loses -2000 (-1000 * 2.0x Core Spec mission scale under points-12); rubber-stamper 2 loses -500; total penalty = -2500.
+    // Core 2.0x perRefuter = 900 (2 * 900 = 1800) + overturnBonus (500) = 2300 <= 2500 -> [1150, 1150] to refuters 3 & 4!
+    expect(outRef.find((e) => e.person === 1 && e.event === "finding-refuted")?.centipoints).toBe(-2000);
     expect(outRef.find((e) => e.person === 2 && e.event === "review-mismatched")?.centipoints).toBe(-500);
     expect(outRef.filter((e) => e.event === "refutation-correct").map((e) => [e.person, e.centipoints])).toEqual([
-      [3, 863],
-      [4, 862],
+      [3, 1150],
+      [4, 1150],
     ]);
     expect(outRef.reduce((s, e) => s + e.centipoints, 0)).toBeLessThanOrEqual(0);
 
@@ -168,10 +168,10 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
       designation: () => ({ object: "FND-000202", verdict: "valid", severity: "informational", duplicate_of: null, effect: "decides", confirmed: true, at: "2026-12-06T00:00:00Z" }),
     });
     const outOver = findingPoints(bOver, deriveFinding(bOver, cAcc), pp, { ctx: cAcc });
-    // Base informational on Core 1.5x = 75; with 0.70 overclaim haircut (points-10) = roundHalfEven(50 * 1.5 * 0.70) = roundHalfEven(52.5) = 52
-    expect(outOver.find((e) => e.person === 1 && e.event === "finding-accepted")?.centipoints).toBe(52);
-    // Calibrated reviewer 2 gets base review (roundHalfEven(75 * 1.5) = 112) + calibration bonus (roundHalfEven(75 * 1.5) = 112) = 224!
-    expect(outOver.find((e) => e.person === 2 && e.event === "review-matched")?.centipoints).toBe(224);
+    // Base informational on Core Spec 2.0x = 100; with 0.70 overclaim haircut = roundHalfEven(50 * 2.0 * 0.70) = 70
+    expect(outOver.find((e) => e.person === 1 && e.event === "finding-accepted")?.centipoints).toBe(70);
+    // Calibrated reviewer 2 gets base review (75 * 2.0 = 150) + calibration bonus (75 * 2.0 = 150) = 300!
+    expect(outOver.find((e) => e.person === 2 && e.event === "review-matched")?.centipoints).toBe(300);
     // Wrong refuter 5 gets review_mismatched_refute.informational = -40
     expect(outOver.find((e) => e.person === 5 && e.event === "review-mismatched")?.centipoints).toBe(-40);
   });
@@ -201,22 +201,22 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
     const drafts = objectPoints(repo, ctx(), pp);
 
     const a1Nulls = drafts.filter((d) => d.person === 1 && d.event === "null-result-accepted");
-    expect(a1Nulls.slice(0, 3).map((d) => d.centipoints)).toEqual([60, 60, 60]);
-    expect(a1Nulls.slice(3, 8).map((d) => d.centipoints)).toEqual([38, 38, 38, 38, 38]);
-    expect(a1Nulls.slice(8, 10).map((d) => d.centipoints)).toEqual([15, 15]);
+    expect(a1Nulls.slice(0, 3).map((d) => d.centipoints)).toEqual([80, 80, 80]);
+    expect(a1Nulls.slice(3, 8).map((d) => d.centipoints)).toEqual([50, 50, 50, 50, 50]);
+    expect(a1Nulls.slice(8, 10).map((d) => d.centipoints)).toEqual([20, 20]);
     expect(a1Nulls.reduce((s, d) => s + d.centipoints, 0)).toBe(600); // capped at null_result_daily_cap
 
-    // Rejected GRV-000999: author 7 gets -300 * 1.5x = -450 object-rejected (points-10); rubber-stamper 10 gets -75 object-review-mismatched;
-    // fact-checkers 8 & 9 each get 150 * 1.5 = 225 object-review-matched (450 <= 450 + 75)!
-    expect(drafts.find((d) => d.person === 7 && d.event === OBJECT_REJECTED_EVENT)?.centipoints).toBe(-450);
+    // Rejected GRV-000999: author 7 gets -300 * 2.0x = -600 object-rejected (points-12); rubber-stamper 10 gets -75 object-review-mismatched;
+    // fact-checkers 8 & 9 each get 150 * 2.0 = 300 object-review-matched (600 <= 600 + 75)!
+    expect(drafts.find((d) => d.person === 7 && d.event === OBJECT_REJECTED_EVENT)?.centipoints).toBe(-600);
     expect(drafts.find((d) => d.person === 10 && d.event === OBJECT_REVIEW_MISMATCHED_EVENT)?.centipoints).toBe(-75);
     expect(
       drafts
         .filter((d) => d.subject === "GRV-000999" && d.event === OBJECT_REVIEW_MATCHED_EVENT)
         .map((d) => [d.person, d.centipoints]),
     ).toEqual([
-      [8, 225],
-      [9, 225],
+      [8, 300],
+      [9, 300],
     ]);
   });
 
@@ -293,16 +293,16 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
 
   it("caps supporting review pile-on pools at 3x base award while keeping 1-3 supporters at full rate (points-9)", () => {
     const f = findingData("FND-000300", { claimed_severity: "medium", finding_type: "math", targets: ["SPC-wots-c"] });
-    // Core Spec medium baseReviewAward = roundHalfEven(300 * 1.5) = 450.
-    // 3 supporters: each receives full 450 (sum = 1350 = 3 * 450).
+    // Core Spec medium baseReviewAward = roundHalfEven(300 * 2.0) = 600.
+    // 3 supporters: each receives full 600 (sum = 1800 = 3 * 600).
     const b3 = bundle(f, [2, 3, 4].map((r) => reviewRec("FND-000300", r, "valid", "medium")));
     const out3 = findingPoints(b3, deriveFinding(b3, ctx()), pp, { ctx: ctx() });
-    expect(out3.filter((e) => e.event === "review-matched").map((e) => e.centipoints)).toEqual([450, 450, 450]);
+    expect(out3.filter((e) => e.event === "review-matched").map((e) => e.centipoints)).toEqual([600, 600, 600]);
 
-    // 6 pile-on supporters: pool capped at 3 * 450 = 1350 -> 225 each instead of minting 6 * 450 = 2700!
+    // 6 pile-on supporters: pool capped at 3 * 600 = 1800 -> 300 each instead of minting 6 * 600 = 3600!
     const b6 = bundle(f, [2, 3, 4, 5, 6, 7].map((r) => reviewRec("FND-000300", r, "valid", "medium")));
     const out6 = findingPoints(b6, deriveFinding(b6, ctx()), pp, { ctx: ctx() });
-    expect(out6.filter((e) => e.event === "review-matched").map((e) => e.centipoints)).toEqual([225, 225, 225, 225, 225, 225]);
+    expect(out6.filter((e) => e.event === "review-matched").map((e) => e.centipoints)).toEqual([300, 300, 300, 300, 300, 300]);
   });
 
   it("decays repeated Low/Info micro-findings by the same author on the same target without decaying Medium+ findings, and excludes Info nits from breadth milestones (points-9)", () => {
@@ -330,12 +330,12 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
     const draftsRev = pointsForOutcomes([...bs].reverse(), [...outs].reverse(), pp, { ctx: ctx() });
     const finderCps = (ds: typeof draftsFwd) => ds.filter((d) => d.event === "finding-accepted").map((d) => [d.subject, d.centipoints]);
     expect(finderCps(draftsFwd)).toEqual([
-      ["FND-000401", 405],
-      ["FND-000402", 405],
-      ["FND-000403", 202],
-      ["FND-000404", 202],
-      ["FND-000405", 101],
-      ["FND-000406", 2592],
+      ["FND-000401", 300],
+      ["FND-000402", 300],
+      ["FND-000403", 150],
+      ["FND-000404", 150],
+      ["FND-000405", 75],
+      ["FND-000406", 1920],
     ]);
     expect(finderCps(draftsRev)).toEqual(finderCps(draftsFwd));
 
@@ -384,11 +384,11 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
 
     const a1Vectors = drafts.filter((d) => d.person === 1 && d.event === "vectors-accepted");
     expect(a1Vectors.map((d) => [d.subject, d.centipoints])).toEqual([
-      ["TVS-000701", 1200],
-      ["TVS-000702", 1200],
+      ["TVS-000701", 1600],
+      ["TVS-000702", 800],
       ["TVS-000705", 1800],
     ]);
-    expect(drafts.find((d) => d.person === 2 && d.event === "vectors-accepted")?.centipoints).toBe(600);
+    expect(drafts.find((d) => d.person === 2 && d.event === "vectors-accepted")?.centipoints).toBe(400);
 
     // Reviewer 8 reviewed 4 objects by author 1 + 1 object by author 2 -> capped at 3 for author 1 + 1 for author 2 = 4 paid object reviews!
     const r8Matched = drafts.filter((d) => d.person === 8 && d.event === OBJECT_REVIEW_MATCHED_EVENT);
@@ -403,15 +403,15 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
       designation: () => ({ object: "FND-000901", verdict: "valid", severity: "low", duplicate_of: null, effect: "decides", confirmed: true, at: "2026-12-06T00:00:00Z" }),
     });
     const out1 = findingPoints(b1, deriveFinding(b1, c1), pp, { ctx: c1 });
-    // Core 1.5x Low = 450 * 0.85 = 382.5 -> roundHalfEven = 382
-    expect(out1.find((e) => e.person === 1 && e.event === "finding-accepted")?.centipoints).toBe(382);
-    // Reviewer 2 narrowed to low -> base review (roundHalfEven(125 * 1.5) = 188) + calib (roundHalfEven(75 * 1.5) = 112) = 300; reviewer 3 gets 188
+    // Core Spec 2.0x Low = 600 * 0.85 = 510
+    expect(out1.find((e) => e.person === 1 && e.event === "finding-accepted")?.centipoints).toBe(510);
+    // Reviewer 2 narrowed to low -> base review (125 * 2.0 = 250) + calib (75 * 2.0 = 150) = 400; reviewer 3 gets 250
     expect(out1.filter((e) => e.event === "review-matched").map((e) => [e.person, e.centipoints])).toEqual([
-      [2, 300],
-      [3, 188],
+      [2, 400],
+      [3, 250],
     ]);
 
-    // 2. Generic core-libraries `sec` finding without state/counter/recovery target gets 1.10x (1760), NOT 1.32x hazard, and link-only spoofing does not trigger hazard.
+    // 2. Generic core-libraries `sec` finding without state/counter/recovery target gets 0.75x (1200), NOT hazard, and link-only spoofing does not trigger hazard.
     const fLib = findingData("FND-000902", {
       claimed_severity: "medium",
       finding_type: "sec",
@@ -419,7 +419,7 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
       links: [{ type: "about", target: "CON-bitcoin-state-reuse" }],
     });
     const bLib = bundle(fLib, [reviewRec("FND-000902", 2, "valid"), reviewRec("FND-000902", 3, "valid")]);
-    expect(findingPoints(bLib, deriveFinding(bLib, ctx()), pp, { ctx: ctx() }).find((e) => e.event === "finding-accepted")?.centipoints).toBe(1760);
+    expect(findingPoints(bLib, deriveFinding(bLib, ctx()), pp, { ctx: ctx() }).find((e) => e.event === "finding-accepted")?.centipoints).toBe(1200);
 
     // 3. Sliding 30-day pair cap: 4th review within 30d blocked, 5th review 35 days later paid.
     const mkTimed = (idx: number, day: string) => {
@@ -464,20 +464,20 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
       ["FND-000923", -200],
     ]);
 
-    // 5. Zero-sum rejected object refutations: 6 pile-on refuters on a Core GRV- cannot mint more than |authorPenalty| (450 cp).
+    // 5. Zero-sum rejected object refutations: 6 pile-on refuters on a Core Spec GRV- cannot mint more than |authorPenalty| (600 cp).
     const pileGrv = grv("GRV-000950", { authors: [7], targets: ["SPC-fxmss"], created: "2026-12-10" });
     const pileRevs = [21, 22, 23, 24, 25, 26].map((r) => objReview("GRV-000950", r, "invalid"));
     const pileDrafts = objectPoints(emptyRepo({ graveyard: [pileGrv], reviews: pileRevs }), ctx(), pp);
     const pileSum = pileDrafts.filter((d) => d.subject === "GRV-000950").reduce((s, d) => s + d.centipoints, 0);
     expect(pileSum).toBeLessThanOrEqual(0);
-    expect(pileDrafts.filter((d) => d.subject === "GRV-000950" && d.event === OBJECT_REVIEW_MATCHED_EVENT).every((d) => d.centipoints === 75)).toBe(true);
+    expect(pileDrafts.filter((d) => d.subject === "GRV-000950" && d.event === OBJECT_REVIEW_MATCHED_EVENT).every((d) => d.centipoints === 100)).toBe(true);
 
     // 6. Multi-anchor target-order shuffling cannot bypass null-result saturation decay.
     const shuffledNulls = Array.from({ length: 4 }, (_, i) =>
       grv(`GRV-00096${i}`, { authors: [1], targets: [`SPC-decoy-${i}`, "SPC-saturated"], created: "2026-12-11" }),
     );
     const shufDrafts = objectPoints(emptyRepo({ graveyard: shuffledNulls }), ctx(), pp);
-    expect(shufDrafts.filter((d) => d.event === "null-result-accepted").map((d) => d.centipoints)).toEqual([60, 60, 60, 38]);
+    expect(shufDrafts.filter((d) => d.event === "null-result-accepted").map((d) => d.centipoints)).toEqual([80, 80, 80, 50]);
 
     // 7. Non-canonical co_finder_shares keys rejected by schema, and zero-share co-authors excluded from breadth.
     const nonCanon = rec("findings/FND-000970/finding.md", findingData("FND-000970", {
@@ -607,5 +607,65 @@ describe("mission-aligned points overhaul & cash-prize hardening (points-9, stra
       paidTimestamps: new Map([["8|1", [...pastTs]]]),
     });
     expect(objCapped.filter((d) => d.person === 8 && d.event === OBJECT_REVIEW_MATCHED_EVENT)).toEqual([]);
+  });
+
+  it("applies evidence_bonus_multiplier (+15% on low+ with evidence/) and aux_low_info_daily_cap (300 cp/day outside Core) under points-12 (#47005)", () => {
+    // 1. Accepted medium core-protocol finding WITH evidence/ earns 1600 * 2.0 * 1.15 = 3680 cp; without evidence earns 3200 cp.
+    const fBase = findingData("FND-001001", { claimed_severity: "medium", finding_type: "math", targets: ["SPC-fxmss"] });
+    const bNoEv = bundle(fBase, [reviewRec("FND-001001", 2, "valid"), reviewRec("FND-001001", 3, "valid")]);
+    const bWithEv = { ...bNoEv, evidence: ["findings/FND-001001/evidence/repro.py"] };
+    expect(findingPoints(bNoEv, deriveFinding(bNoEv, ctx()), pp, { ctx: ctx() }).find((e) => e.event === "finding-accepted")?.centipoints).toBe(3200);
+    expect(findingPoints(bWithEv, deriveFinding(bWithEv, ctx()), pp, { ctx: ctx() }).find((e) => e.event === "finding-accepted")?.centipoints).toBe(3680);
+
+    // Informational findings do NOT receive evidence_bonus_multiplier (stays 50 * 2.0 = 100 cp).
+    const fInfo = findingData("FND-001002", { claimed_severity: "informational", finding_type: "docs", targets: ["SPC-fxmss"] });
+    const bInfoEv = { ...bundle(fInfo, [reviewRec("FND-001002", 2, "valid", "informational"), reviewRec("FND-001002", 3, "valid", "informational")]), evidence: ["findings/FND-001002/evidence/note.txt"] };
+    expect(findingPoints(bInfoEv, deriveFinding(bInfoEv, ctx()), pp, { ctx: ctx() }).find((e) => e.event === "finding-accepted")?.centipoints).toBe(100);
+
+    // 2. aux_low_info_daily_cap (300 cp/day): 4 accepted auxiliary-apps low findings (300 * 0.5 = 150 cp each) on the same UTC day
+    // across distinct targets cap at 300 cp total (150 + 150 + 0 + 0), while a Core Spec low finding on the same day is uncapped!
+    const auxLows = [1, 2, 3, 4].map((i) => {
+      const id = `FND-00101${i}`;
+      return bundle(
+        findingData(id, {
+          authors: [42],
+          claimed_severity: "low",
+          finding_type: "impl-bug",
+          targets: [`COD-flockroot-file${i}`],
+          links: [],
+          created: "2026-12-16",
+        }),
+        [reviewRec(id, 50 + i * 2, "valid", "low"), reviewRec(id, 51 + i * 2, "valid", "low")],
+      );
+    });
+    const coreLow = bundle(
+      findingData("FND-001019", {
+        authors: [42],
+        claimed_severity: "low",
+        finding_type: "math",
+        targets: ["SPC-fxmss"],
+        created: "2026-12-16",
+      }),
+      [reviewRec("FND-001019", 70, "valid", "low"), reviewRec("FND-001019", 71, "valid", "low")],
+    );
+    const allBs = [...auxLows, coreLow];
+    const drafts = pointsForOutcomes(allBs, allBs.map((b) => deriveFinding(b, ctx())), pp, { ctx: ctx() });
+    expect(drafts.filter((d) => d.person === 42 && d.event === "finding-accepted").map((d) => [d.subject, d.centipoints])).toEqual([
+      ["FND-001011", 150],
+      ["FND-001012", 150],
+      ["FND-001019", 600],
+    ]);
+
+    // 3. validatePointsPolicy rejects malformed points-12 fields.
+    const bad = validatePointsPolicy({
+      ...policy,
+      points: {
+        ...policy.points,
+        graveyard_mission_daily_cap: -1,
+        aux_low_info_daily_cap: 1.5,
+        evidence_bonus_multiplier: 3,
+      },
+    });
+    expect(bad.map((i) => i.rule)).toEqual(["points.policy-shape", "points.policy-shape", "points.policy-shape"]);
   });
 });
