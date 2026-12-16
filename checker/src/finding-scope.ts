@@ -4,10 +4,13 @@
 // P-521, or Tripwire upgrade impact, while leaving `validate` on merged historical `main` records untouched.
 import { parseFrontMatter } from "./frontmatter.ts";
 import { err, type Issue } from "./issues.ts";
+import { classifyRecordMission } from "./knowledge-web.ts";
+import type { PointsPolicy } from "./model.ts";
 import type { Policy } from "./policy.ts";
 import type { BranchInfo, PrFile } from "./pr.ts";
 
-const FINDING_MD_RE = /^findings\/FND-[^/]+\/finding\.md$/;
+const FINDING_MD_RE = /^findings\/(FND-[^/]+)\/finding\.md$/;
+const UNSOLICITED_EVIDENCE_REQUIRED_TYPES = new Set(["impl-bug", "vector-gap"]);
 const NET_NODE_REF_RE = /^(?:IMP-net-node|PIN-[A-Za-z0-9_-]+-net-node|COD-net-node-.+)$/;
 const NET_WALLET_TARGET_RE = /^(?:IMP-net-wallet|COD-net-wallet-.+)$/;
 
@@ -42,6 +45,7 @@ interface PinEntry {
 }
 
 interface LinkEntry {
+  type?: string;
   target?: string;
 }
 
@@ -70,7 +74,10 @@ function extractLinks(raw: unknown): LinkEntry[] {
   for (const item of raw) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
-    out.push({ target: typeof obj.target === "string" ? obj.target : undefined });
+    out.push({
+      type: typeof obj.type === "string" ? obj.type : undefined,
+      target: typeof obj.target === "string" ? obj.target : undefined,
+    });
   }
   return out;
 }
@@ -79,7 +86,7 @@ function extractLinks(raw: unknown): LinkEntry[] {
 export function checkFindingRecordScope(
   filePath: string,
   data: Record<string, unknown>,
-  opts: { branch?: BranchInfo; body?: string } = {},
+  opts: { branch?: BranchInfo; body?: string; policy?: Policy; prFiles?: readonly PrFile[] } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
   const targets = Array.isArray(data.targets) ? data.targets.filter((t): t is string => typeof t === "string") : [];
@@ -150,13 +157,73 @@ export function checkFindingRecordScope(
     }
   }
 
+  // Rule U: Unsolicited-finding quality guardrails (#47003).
+  if (effectiveTask === "unsolicited-finding") {
+    const claimedSeverity = typeof data.claimed_severity === "string" ? data.claimed_severity : "";
+    const findingType = typeof data.finding_type === "string" ? data.finding_type : "";
+
+    // Rule U1: Reject unsolicited informational findings targeting auxiliary/external ecosystem software.
+    if (claimedSeverity === "informational") {
+      const validPins = pins
+        .filter((p): p is { pin: string; path?: string; symbol?: string } => typeof p.pin === "string" && p.pin.length > 0)
+        .map((p) => ({ pin: p.pin, path: p.path ?? "", ...(p.symbol ? { symbol: p.symbol } : {}) }));
+      const validLinks = links
+        .filter((l): l is { type?: string; target: string } => typeof l.target === "string" && l.target.length > 0)
+        .map((l) => ({ type: l.type ?? "about", target: l.target }));
+      const cls = classifyRecordMission(
+        {
+          id: typeof data.id === "string" ? data.id : undefined,
+          targets,
+          pins: validPins,
+          links: validLinks,
+          findingType: findingType || undefined,
+          title,
+          summary,
+          claim,
+        },
+        undefined,
+        opts.policy?.strata,
+        opts.policy?.points as Partial<PointsPolicy> | undefined,
+      );
+      if (cls.stratum === "auxiliary-apps") {
+        issues.push(
+          err(
+            filePath,
+            "finding.unsolicited-aux-informational",
+            "unsolicited informational findings targeting auxiliary/external ecosystem software are out of scope; submit low+ findings or use assigned tasks",
+          ),
+        );
+      }
+    }
+
+    // Rule U2: Require concrete evidence artifact under findings/<FND-id>/evidence/ for unsolicited impl-bug and vector-gap findings.
+    if (UNSOLICITED_EVIDENCE_REQUIRED_TYPES.has(findingType) && opts.prFiles !== undefined) {
+      const m = FINDING_MD_RE.exec(filePath);
+      if (m) {
+        const evidencePrefix = `findings/${m[1]}/evidence/`;
+        const hasEvidence = opts.prFiles.some(
+          (pf) => pf.status !== "removed" && pf.path.startsWith(evidencePrefix) && pf.path.length > evidencePrefix.length,
+        );
+        if (!hasEvidence) {
+          issues.push(
+            err(
+              filePath,
+              "finding.unsolicited-evidence-required",
+              `unsolicited ${findingType} findings must include at least one concrete artifact under ${evidencePrefix} (reproducer, failing test output, or diff)`,
+            ),
+          );
+        }
+      }
+    }
+  }
+
   return issues;
 }
 
-/** Whether a parsed `finding.md` front-matter object violates the Qt/GUI or `net-node` mission-scope rules. */
+/** Whether a parsed `finding.md` front-matter object violates the Qt/GUI, `net-node`, or unsolicited mission-scope rules. */
 export function isQtOrGenericNodeOutOfScope(
   data: Record<string, unknown>,
-  opts: { branch?: BranchInfo } = {},
+  opts: { branch?: BranchInfo; policy?: Policy } = {},
 ): boolean {
   return checkFindingRecordScope("<finding>", data, opts).length > 0;
 }
@@ -168,7 +235,7 @@ export function isQtOrGenericNodeOutOfScope(
 export function checkFindingMissionScope(
   contents: Record<string, string>,
   files: PrFile[],
-  _policy: Policy,
+  policy: Policy,
   opts: { branch?: BranchInfo } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
@@ -185,7 +252,7 @@ export function checkFindingMissionScope(
     } catch {
       continue;
     }
-    out.push(...checkFindingRecordScope(f.path, parsed.data, { branch: opts.branch, body: parsed.body }));
+    out.push(...checkFindingRecordScope(f.path, parsed.data, { branch: opts.branch, body: parsed.body, policy, prFiles: files }));
   }
   return out;
 }

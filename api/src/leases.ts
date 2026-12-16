@@ -598,15 +598,21 @@ export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability,
   if (tools.some((x) => !have.has(x))) return { ok: false, reason: "tools" };
   if (t.kind === UNSOLICITED) {
     const uLim = ctx.policy.dispatch.unsolicited_finding_limits as
-      | { max_concurrent_per_person?: number; max_per_person_per_hour?: number }
+      | { max_concurrent_per_person?: number; max_per_person_per_hour?: number; max_per_person_per_day?: number }
       | undefined;
     const maxConcurrent = typeof uLim?.max_concurrent_per_person === "number" ? uLim.max_concurrent_per_person : null;
     const maxHourly = typeof uLim?.max_per_person_per_hour === "number" ? uLim.max_per_person_per_hour : null;
-    if ((maxConcurrent !== null && maxConcurrent >= 0) || (maxHourly !== null && maxHourly >= 0)) {
+    const maxDaily = typeof uLim?.max_per_person_per_day === "number" ? uLim.max_per_person_per_day : null;
+    if (
+      (maxConcurrent !== null && maxConcurrent >= 0) ||
+      (maxHourly !== null && maxHourly >= 0) ||
+      (maxDaily !== null && maxDaily >= 0)
+    ) {
       const now = ctx.now();
       const nowIso = iso(now);
       const hourCutoff = iso(addMs(now, -60 * MIN));
-      const { activeCount, hourlyCount } = runSqlRead(
+      const dayCutoff = iso(addMs(now, -24 * 60 * MIN));
+      const { activeCount, hourlyCount, dailyCount } = runSqlRead(
         ctx.db,
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
@@ -616,7 +622,14 @@ export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability,
           const hourlyRows = maxHourly !== null && maxHourly >= 0
             ? yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM leases WHERE holder = ${p.id} AND task = ${UNSOLICITED} AND issued_at > ${hourCutoff}`
             : [{ n: 0 }];
-          return { activeCount: activeRows[0]?.n ?? 0, hourlyCount: hourlyRows[0]?.n ?? 0 };
+          const dailyRows = maxDaily !== null && maxDaily >= 0
+            ? yield* sql<{ n: number }>`SELECT COUNT(*) AS n FROM leases WHERE holder = ${p.id} AND task = ${UNSOLICITED} AND issued_at > ${dayCutoff}`
+            : [{ n: 0 }];
+          return {
+            activeCount: activeRows[0]?.n ?? 0,
+            hourlyCount: hourlyRows[0]?.n ?? 0,
+            dailyCount: dailyRows[0]?.n ?? 0,
+          };
         }),
       );
       if (maxConcurrent !== null && maxConcurrent >= 0 && activeCount >= maxConcurrent) {
@@ -624,6 +637,9 @@ export function eligibleFor(ctx: Ctx, p: PersonRow, t: TaskRow, cap: Capability,
       }
       if (maxHourly !== null && maxHourly >= 0 && hourlyCount >= maxHourly) {
         return { ok: false, reason: "limit:unsolicited-hourly" };
+      }
+      if (maxDaily !== null && maxDaily >= 0 && dailyCount >= maxDaily) {
+        return { ok: false, reason: "limit:unsolicited-daily" };
       }
     }
     return { ok: true };

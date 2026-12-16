@@ -441,3 +441,112 @@ describe("presubmit and shrincs-gate integration &maintainer bypass", () => {
     ).toEqual([]);
   });
 });
+
+describe("finding mission-scope gate — Rule U (unsolicited-finding guardrails, #47003)", () => {
+  it("rejects unsolicited informational findings targeting auxiliary/external ecosystem repos while allowing low+ and core-protocol informational findings", () => {
+    const auxInfo = {
+      claimed_severity: "informational",
+      finding_type: "docs",
+      title: "Minor comment typo in flockroot verifier",
+      summary: "Typo in comment.",
+      claim: "In COD-flockroot-signer, doc comment omits parameter name.",
+      targets: ["COD-flockroot-signer"],
+      pins: [{ pin: "PIN-R1-impl-flockroot", path: "src/signer.rs", blob: "a".repeat(40) }],
+    };
+    expect(runScope(auxInfo).map((i) => i.rule)).toEqual(["finding.unsolicited-aux-informational"]);
+
+    // Same finding submitted under an assigned TASK-* is permitted.
+    expect(
+      runScope({ ...auxInfo, task: "TASK-000123" }, "t/TASK-000123/7/FND-090001"),
+    ).toEqual([]);
+
+    // Low+ unsolicited findings on auxiliary repos remain allowed.
+    expect(runScope({ ...auxInfo, claimed_severity: "low", finding_type: "sec" })).toEqual([]);
+
+    // Unsolicited informational findings on core-protocol (BIP-363 spec/proofs) remain allowed.
+    const coreInfo = {
+      claimed_severity: "informational",
+      finding_type: "ambiguity",
+      title: "SHRINCS.md wording note on domain separator endianness",
+      summary: "Clarifies prose in SHRINCS.md.",
+      claim: "In SHRINCS.md, byte order is implicit in section 4.",
+      targets: ["SPC-wots-c"],
+      pins: [{ pin: "PIN-R1-bip", path: "SHRINCS.md", blob: "a".repeat(40) }],
+    };
+    expect(runScope(coreInfo)).toEqual([]);
+  });
+
+  it("requires an evidence/ artifact for unsolicited impl-bug and vector-gap findings, but not for assigned tasks or sec/math findings", () => {
+    const baseBug = {
+      claimed_severity: "medium",
+      finding_type: "impl-bug",
+      title: "SHRINCS P2MR witness parser accepts trailing bytes",
+      summary: "Concrete bug in src/script/p2mr.cpp.",
+      claim: "In shrincsnet/bitcoin-dev, p2mr witness check ignores trailing byte.",
+      targets: ["COD-net-node-p2mr-witness"],
+      pins: [{ pin: "PIN-R4-net-node", path: "src/script/p2mr.cpp", blob: "a".repeat(40) }],
+    };
+    const mdBug = findingMd(baseBug);
+
+    // Without evidence/ file -> rejected.
+    expect(
+      checkFindingMissionScope(
+        { [FND_PATH]: mdBug },
+        [{ path: FND_PATH, status: "added", bytes: mdBug.length }],
+        policy,
+        { branch: parseBranch("t/unsolicited-finding/7/FND-090001") },
+      ).map((i) => i.rule),
+    ).toEqual(["finding.unsolicited-evidence-required"]);
+
+    // vector-gap without evidence/ -> rejected.
+    const mdVec = findingMd({ ...baseBug, finding_type: "vector-gap" });
+    expect(
+      checkFindingMissionScope(
+        { [FND_PATH]: mdVec },
+        [{ path: FND_PATH, status: "added", bytes: mdVec.length }],
+        policy,
+        { branch: parseBranch("t/unsolicited-finding/7/FND-090001") },
+      ).map((i) => i.rule),
+    ).toEqual(["finding.unsolicited-evidence-required"]);
+
+    // With an evidence/ artifact -> passes!
+    expect(
+      checkFindingMissionScope(
+        { [FND_PATH]: mdBug },
+        [
+          { path: FND_PATH, status: "added", bytes: mdBug.length },
+          { path: "findings/FND-090001/evidence/repro.py", status: "added", bytes: 128 },
+        ],
+        policy,
+        { branch: parseBranch("t/unsolicited-finding/7/FND-090001") },
+      ),
+    ).toEqual([]);
+
+    // Assigned task impl-bug without evidence/ -> not blocked by unsolicited rule.
+    const mdAssigned = findingMd({ ...baseBug, task: "TASK-000500" });
+    expect(
+      checkFindingMissionScope(
+        { [FND_PATH]: mdAssigned },
+        [{ path: FND_PATH, status: "added", bytes: mdAssigned.length }],
+        policy,
+        { branch: parseBranch("t/TASK-000500/7/FND-090001") },
+      ),
+    ).toEqual([]);
+
+    // Pure math/sec finding without evidence/ -> allowed.
+    const mdMath = findingMd({
+      ...baseBug,
+      finding_type: "math",
+      targets: ["SPC-fxmss"],
+      pins: [{ pin: "PIN-R1-bip", path: "SHRINCS.md", blob: "a".repeat(40) }],
+    });
+    expect(
+      checkFindingMissionScope(
+        { [FND_PATH]: mdMath },
+        [{ path: FND_PATH, status: "added", bytes: mdMath.length }],
+        policy,
+        { branch: parseBranch("t/unsolicited-finding/7/FND-090001") },
+      ),
+    ).toEqual([]);
+  });
+});
