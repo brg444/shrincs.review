@@ -573,6 +573,23 @@ describe("finding mission-scope gate — Rule C (excluded inventory-only / relat
     }
   });
 
+  it("lets a contributor amend a merged excluded-pin finding, while new and renamed files are still rejected", () => {
+    const md = findingMd({
+      title: "QuipNetwork hashsigs-rs length check",
+      summary: "Corrects an already merged record.",
+      claim: "In famC-quip, src/lib.rs misses a length check.",
+      targets: ["IMP-famc-quip"],
+      pins: [{ pin: "PIN-R1-famC-quip", path: "src/lib.rs", blob: "a".repeat(40) }],
+    });
+    const rules = (status: "added" | "modified" | "renamed") =>
+      checkFindingMissionScope({ [FND_PATH]: md }, [{ path: FND_PATH, status, bytes: md.length }], policy, {
+        branch: parseBranch("a/FND-090001"),
+      }).map((i) => i.rule);
+    expect(rules("modified")).toEqual([]);
+    expect(rules("added")).toEqual(["finding.out-of-scope-excluded-pin"]);
+    expect(rules("renamed")).toEqual(["finding.out-of-scope-excluded-pin"]);
+  });
+
   it("respects an explicit empty excluded-pin policy without silently falling back to DEFAULT_EXCLUDED_PIN_KEYS", () => {
     const emptyPolicy = {
       ...policy,

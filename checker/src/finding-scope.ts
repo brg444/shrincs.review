@@ -134,7 +134,7 @@ function excludedKeyFromTarget(target: string, excludedPins: ReadonlySet<string>
 export function checkFindingRecordScope(
   filePath: string,
   data: Record<string, unknown>,
-  opts: { branch?: BranchInfo; body?: string; policy?: Policy } = {},
+  opts: { branch?: BranchInfo; body?: string; policy?: Policy; amendment?: boolean } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
   const targets = Array.isArray(data.targets) ? data.targets.filter((t): t is string => typeof t === "string") : [];
@@ -208,6 +208,7 @@ export function checkFindingRecordScope(
   // Rule C: Reject findings scoped to excluded inventory-only / related-work-only pins
   // (unified with `policy/dispatch.yaml` `replenish.excluded_pin_keys` and `policy/strata.yaml` `inventory_only_pin_keys`).
   // Cross-comparisons that target an in-scope spec/code node and also pin an in-scope repository remain allowed.
+  // Amendments to a finding already on the base branch are exempt, so merged records can still be corrected.
   const excludedPins = resolveExcludedPinKeys(opts.policy);
   const concretePinKeys = pins
     .map((p) => pinKeyFromPinId(p.pin))
@@ -220,7 +221,7 @@ export function checkFindingRecordScope(
     .map((t) => excludedKeyFromTarget(t, excludedPins))
     .filter((k): k is string => k !== null);
   const allPinsExcluded = concretePinKeys.length > 0 && inScopePinHits.length === 0;
-  if (allPinsExcluded || excludedTargetHits.length > 0) {
+  if (!opts.amendment && (allPinsExcluded || excludedTargetHits.length > 0)) {
     const matchedKeys = [...new Set([...excludedPinHits, ...excludedTargetHits])].sort();
     issues.push(
       err(
@@ -244,6 +245,7 @@ export function isQtOrGenericNodeOutOfScope(
 
 /**
  * PR-level mission-scope check for added or modified `findings/FND-<id>/finding.md` files.
+ * Rule C (excluded pins) applies to new files only: a `modified` finding is already on the base branch.
  * Maintainer PRs (`m/<slug>`) bypass this check; malformed front matter is left to schema validation.
  */
 export function checkFindingMissionScope(
@@ -266,7 +268,9 @@ export function checkFindingMissionScope(
     } catch {
       continue;
     }
-    out.push(...checkFindingRecordScope(f.path, parsed.data, { branch: opts.branch, body: parsed.body, policy }));
+    out.push(...checkFindingRecordScope(f.path, parsed.data, {
+      branch: opts.branch, body: parsed.body, policy, amendment: f.status === "modified",
+    }));
   }
   return out;
 }
