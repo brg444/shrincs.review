@@ -716,6 +716,15 @@ describe("finding mission-scope gate — Rule U1 (unsolicited external informati
       }).map((i) => i.rule),
     ).toEqual(["finding.out-of-scope-excluded-pin", "finding.unsolicited-aux-informational"]);
 
+    // Amending a merged finding (e.g. lowering it to informational) is permitted; renamed files are still rejected.
+    const auxMd = findingMd(auxInfo);
+    const statusRules = (status: "modified" | "renamed") =>
+      checkFindingMissionScope({ [FND_PATH]: auxMd }, [{ path: FND_PATH, status, bytes: auxMd.length }], policy, {
+        branch: parseBranch("a/FND-090001"),
+      }).map((i) => i.rule);
+    expect(statusRules("modified")).toEqual([]);
+    expect(statusRules("renamed")).toEqual(["finding.unsolicited-aux-informational"]);
+
     // Same finding submitted under an assigned TASK-* is permitted.
     expect(
       runScope({ ...auxInfo, task: "TASK-000123" }, "t/TASK-000123/7/FND-090001"),

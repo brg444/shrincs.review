@@ -13,6 +13,7 @@ review_debt:
   free_findings: 3
   reviews_per_finding: 2
   applies_to_tiers: [T1, T2, T3, T4, T5]
+  # Rolling window for every tier: findings and reviews older than this count neither as debt nor as credit.
   window_days: 14
   # Forward-only cutoff for newly included T4/T5 tiers so existing T4/T5 hunters are not hit with retroactive back-debt.
   tier_since:
@@ -29,6 +30,8 @@ deprioritized_review_priority: 10
 unsolicited_finding_limits:
   max_concurrent_per_person: 2
   max_per_person_per_hour: 2
+  # Rolling 24 h, counted by leases issued. Released leases count on purpose, `already-reported` ones included:
+  # otherwise claiming and releasing would be an easy way around the cap. Known cost: an honest release uses a slot.
   max_per_person_per_day: 10
 bulk_lead_research_priority_cap: 45
 directed_priority_min: 50

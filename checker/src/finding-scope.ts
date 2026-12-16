@@ -240,7 +240,8 @@ export function checkFindingRecordScope(
 
   // Rule U1: Reject unsolicited informational findings targeting external/inventory-only software
   // while keeping core-protocol, core-consensus, core-node, and core-libraries (bdk-dev, rust-miniscript-dev) allowed (#47003).
-  if (effectiveTask === "unsolicited-finding") {
+  // Amendments are exempt, so an author can still correct a merged finding or lower it to informational.
+  if (!opts.amendment && effectiveTask === "unsolicited-finding") {
     const claimedSeverity = typeof data.claimed_severity === "string" ? data.claimed_severity : "";
     const findingType = typeof data.finding_type === "string" ? data.finding_type : "";
 
@@ -291,7 +292,7 @@ export function isQtOrGenericNodeOutOfScope(
 
 /**
  * PR-level mission-scope check for added or modified `findings/FND-<id>/finding.md` files.
- * Rule C (excluded pins) applies to new files only: a `modified` finding is already on the base branch.
+ * Rules C (excluded pins) and U1 (unsolicited informational) apply to new files only: a `modified` finding is already on the base branch.
  * Maintainer PRs (`m/<slug>`) bypass this check; malformed front matter is left to schema validation.
  */
 export function checkFindingMissionScope(
