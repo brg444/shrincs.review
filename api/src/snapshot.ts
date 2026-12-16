@@ -3,7 +3,7 @@ import { guardrailStats } from "./guardrail.ts";
 import { allDesignations, replayAutoReview } from "./autoreview.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { deriveFollowUps, effectiveKeyring, followUpViews, minisignVerifyKeyring, protocolDate, renderMarkdown, type ApiSnapshot, type SnapshotFollowUp, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
+import { deriveFollowUps, effectiveKeyring, followUpViews, minisignVerifyKeyring, protocolDate, type ApiSnapshot, type SnapshotFollowUp, type SnapshotIntake, type SnapshotLease, type SnapshotLedgerEntry } from "@shrincs/checker";
 import { allAudit, auditTail, suppressed, verifyChain, type AuditEntry } from "./audit.ts";
 import type { Ctx } from "./context.ts";
 import { mode, pauses } from "./controls.ts";
@@ -214,20 +214,21 @@ export function intakeItems(ctx: Ctx): SnapshotIntake[] {
   return runSqlRead(ctx.db, readIntake());
 }
 
-function projectFollowUpPage(ctx: Ctx, boundary: string | undefined, offset: number, limit?: number): SnapshotFollowUp[] {
+function projectFollowUpPage(ctx: Ctx, boundary: string | undefined, offset: number, limit?: number, target?: string): SnapshotFollowUp[] {
   if (!ctx.repo) return [];
-  const leads = deriveFollowUps(ctx.repo);
+  const all = deriveFollowUps(ctx.repo);
+  const leads = target ? all.filter((l) => l.source === target || l.targets.includes(target)) : all;
   return followUpViews(limit === undefined ? leads.slice(offset) : leads.slice(offset, offset + limit), boundary);
 }
 
 /** Derived follow-up leads from the last imported main (ADR 0016), text in untrusted envelopes with one boundary. */
-export function followUpItems(ctx: Ctx, boundary?: string): SnapshotFollowUp[] {
-  return projectFollowUpPage(ctx, boundary, 0);
+export function followUpItems(ctx: Ctx, boundary?: string, target?: string): SnapshotFollowUp[] {
+  return projectFollowUpPage(ctx, boundary, 0, undefined, target);
 }
 
 /** One opt-in page of derived follow-ups, slicing before untrusted envelopes are built for discarded rows. */
-export function followUpItemsPage(ctx: Ctx, offset: number, limit: number, boundary?: string): SnapshotFollowUp[] {
-  return projectFollowUpPage(ctx, boundary, offset, limit);
+export function followUpItemsPage(ctx: Ctx, offset: number, limit: number, boundary?: string, target?: string): SnapshotFollowUp[] {
+  return projectFollowUpPage(ctx, boundary, offset, limit, target);
 }
 
 /** One instant for status, lease cutoffs and time-dependent public profiles. */
@@ -621,6 +622,11 @@ export function shareMeta(siteOrigin: string, title: string, description: string
   ].join("\n");
 }
 
+/** Unreviewed text as it was written, escaped and in paragraphs. */
+function plainText(s: string): string {
+  return s.split(/(?:\r?\n[ \t]*){2,}/).filter((p) => p.trim()).map((p) => `<p>${esc(p.trim()).replace(/\r?\n/g, "<br>\n")}</p>`).join("\n");
+}
+
 export function renderIntake(ctx: Ctx, id: string): { status: number; html: string } {
   const row = /^FND-\d{6,}$/.test(id)
     ? runSqlRead(
@@ -653,8 +659,8 @@ ${shareMeta(ctx.config.siteOrigin, `${title} · shrincs.review`, "Unmerged findi
 <dl><dt>Type</dt><dd>${esc(row.finding_type)}</dd><dt>Claimed severity</dt><dd>[UNVERIFIED CLAIM] claimed ${esc(row.claimed_severity)}</dd>
 <dt>Author</dt><dd><a href="/people/u${row.author}">${esc(row.author_login || `u${row.author}`)}</a></dd><dt>Received</dt><dd>${esc(row.received_at)}</dd>
 <dt>Pull request</dt><dd>${prCell}</dd></dl>
-<section><h2>Claim</h2>${renderMarkdown(row.claim)}</section>
-<section><h2>Body</h2>${renderMarkdown(row.body)}</section></article>`;
+<section><h2>Claim</h2>${plainText(row.claim)}</section>
+<section><h2>Body</h2>${plainText(row.body)}</section></article>`;
   return { status: 200, html: page(`[UNVERIFIED CLAIM] ${row.id}`, main) };
 }
 
