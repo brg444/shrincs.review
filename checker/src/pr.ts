@@ -574,6 +574,44 @@ export function checkGraveyardTaskRequired(
   return out;
 }
 
+/**
+ * A graveyard record with `kind: failed-refutation` pays `failed_refutation_accepted` (250 cp × mission multiplier,
+ * separate daily cap, tier `accepted_outputs` credit, and a mandatory 2-review `object-review` task), and is defined
+ * exclusively for `refute-attempt` leases (`protocol/templates/refute-attempt.md`). Ordinary `lead-research` dead-ends
+ * must use `kind: null-result` (`protocol/templates/lead-research.md`, `CONTRIBUTING.md`). Enforced on the PR diff so
+ * legacy merged records stay valid; maintainer (`m/`) branches are exempt.
+ */
+export function checkGraveyardKindForTask(
+  branch: BranchInfo | undefined,
+  taskKind: TaskKind | undefined,
+  files: PrFile[],
+  contents: Record<string, string> | undefined,
+): Issue[] {
+  if (branch?.kind === "maintainer" || !taskKind || taskKind === "refute-attempt" || !contents) return [];
+  const out: Issue[] = [];
+  for (const f of files) {
+    if (f.status === "removed" || !GRAVEYARD_PATH_RE.test(f.path)) continue;
+    const text = contents[f.path];
+    if (text === undefined) continue;
+    let recordKind: unknown;
+    try {
+      recordKind = parseFrontMatter(text, f.path).data.kind;
+    } catch {
+      continue; // malformed front matter is reported by schema validation
+    }
+    if (recordKind === "failed-refutation") {
+      out.push(
+        err(
+          f.path,
+          "graveyard.failed-refutation-task-kind",
+          `graveyard record with \`kind: failed-refutation\` is allowed only on \`refute-attempt\` leases (this lease is \`${taskKind}\`); use \`kind: null-result\` for ${taskKind} dead-ends`,
+        ),
+      );
+    }
+  }
+  return out;
+}
+
 const TASK_BOUND_RECORD_RE = /^(?:findings\/FND-[^/]+\/finding\.md|findings\/coverage\/COV-[^/]+\.md|graveyard\/GRV-[^/]+\.md|web\/dossiers\/DOS-[^/]+\.md)$/;
 const COV_LEASE_RE = /^COV-(?:LSE-)?(\d+)$/;
 
@@ -767,6 +805,7 @@ export function checkPr(input: PrInput, policy: Policy): PrCheckResult {
     issues.push(err("files", "paths.kind", "task kind unknown; cannot apply path rules"));
   }
   issues.push(...checkGraveyardTaskRequired(branch, files, input.contents));
+  issues.push(...checkGraveyardKindForTask(branch, input.taskKind, files, input.contents));
   issues.push(...checkRecordTaskBinding(branch, files, input.contents, { taskTargets: input.taskTargets }));
   issues.push(...checkWitnessManifests(files, input.contents, { validPins: input.validPins, evidenceFiles: input.evidenceFiles }));
   return {

@@ -12,7 +12,7 @@ use crate::{
         frontmatter::parse_front_matter_marked, ids::{is_url, node_type, type_of_id}, issues::{Issue, Level, err, flag},
         knowledge_web::{TopicCluster, compare_source_pin, is_current_topic, research_source_preview}, links::{from_allowed, link_allowed}, lint_content::lint_content, lint_quotes::lint_quotes, locus::strip_pin,
         model::STRATA, pins::{build_pin_map, check_node_pin_citations}, plain_writing::check_plain_writing,
-        pr::{BranchInfo, ParsedBranch, check_graveyard_task_required, check_pr_title_and_form, check_record_task_binding_with_targets, parse_branch_full},
+        pr::{BranchInfo, ParsedBranch, check_graveyard_kind_for_task, check_graveyard_task_required, check_pr_title_and_form, check_record_task_binding_with_targets, parse_branch_full},
         schema::{is_witness_path, node_kind_of, validate_marked_record, validate_witness_manifest}, text::{locale_cmp, neutralize, tokens},
         validate::{extract_mentioned_prior_ids, prefix_of_record_id, record_target_anchors, requires_guardrail_disclosure, requires_prior_work_citation, seq_of_record_id},
     },
@@ -1231,6 +1231,25 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
                 ));
             }
         }
+    }
+    if kind == "graveyard" && !on_main {
+        let task_id = branch
+            .and_then(|b| b.task.as_deref())
+            .filter(|t| !t.is_empty())
+            .or_else(|| string("task").filter(|t| !t.is_empty()));
+        let mut task_kind = match task_id {
+            Some(tid) => ctx.db.get::<String>("SELECT kind FROM tasks WHERE id = ?", [tid])?,
+            None => None,
+        };
+        if task_kind.is_none()
+            && let Some(lease) = branch
+                .and_then(|b| b.lease.as_deref())
+                .filter(|l| l.starts_with("LSE-"))
+                .or_else(|| string("lease").filter(|l| l.starts_with("LSE-")))
+        {
+            task_kind = ctx.db.get::<String>("SELECT kind FROM leases WHERE id = ?", [lease])?;
+        }
+        issues.extend(check_graveyard_kind_for_task(branch, task_kind.as_deref(), path, &data));
     }
     let id = string("id").filter(|id| !id.is_empty()).unwrap_or(path);
     let subject = string("subject").unwrap_or("");

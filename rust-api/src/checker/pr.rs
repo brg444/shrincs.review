@@ -129,6 +129,26 @@ pub fn check_graveyard_task_required(branch: &BranchInfo, path: &str, data: &Val
     vec![err(path, "graveyard.task-required", format!("graveyard record for generated task {task} must set front-matter `task: {task}`"))]
 }
 
+/// A graveyard record with `kind: failed-refutation` is allowed only on `refute-attempt` leases
+/// (`protocol/templates/refute-attempt.md`). Ordinary `lead-research` dead-ends must use `kind: null-result`.
+pub fn check_graveyard_kind_for_task(branch: Option<&BranchInfo>, task_kind: Option<&str>, path: &str, data: &Value) -> Vec<Issue> {
+    static GRAVEYARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^graveyard/GRV-[0-9]+\.md$").unwrap());
+    if branch.is_some_and(|b| b.kind == "maintainer") || !GRAVEYARD.is_match(path) {
+        return vec![];
+    }
+    let Some(kind) = task_kind.filter(|k| !k.is_empty() && *k != "refute-attempt") else { return vec![] };
+    if data.get("kind").and_then(Value::as_str) != Some("failed-refutation") {
+        return vec![];
+    }
+    vec![err(
+        path,
+        "graveyard.failed-refutation-task-kind",
+        format!(
+            "graveyard record with `kind: failed-refutation` is allowed only on `refute-attempt` leases (this lease is `{kind}`); use `kind: null-result` for {kind} dead-ends"
+        ),
+    )]
+}
+
 /// A new finding, coverage, graveyard or dossier record answers the task and lease of the branch it comes on. Its
 /// front-matter `task` (and a graveyard `subject` naming a task) must be that task: settlement pays follow-up credit
 /// to the task's asker and marks single-answer tasks answered from these fields, so pointing them at any other open
