@@ -16,7 +16,13 @@ pub fn compare(base: &Value, c: &Value) -> Found {
         _ => {}
     }
     let branch = c["branch"].as_str().map(|b| parse_branch(b).unwrap());
-    let opts = FindingScopeOpts { branch: branch.as_ref(), body: Some("b"), policy: (how != "none").then_some(&policy), amendment: c["amendment"] == true };
+    let opts = FindingScopeOpts {
+        branch: branch.as_ref(),
+        body: Some("b"),
+        policy: (how != "none").then_some(&policy),
+        amendment: c["amendment"] == true,
+        task_subject: c["taskSubject"].as_str(),
+    };
     let issues = match check_finding_record_scope("findings/FND-900001/finding.md", &c["data"], opts) {
         Ok(issues) => issues.iter().map(|i| json!({ "path": i.path, "rule": i.rule, "message": i.message, "level": i.level.text() })).collect(),
         Err(_) => json!("throws"),

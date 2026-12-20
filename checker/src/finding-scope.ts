@@ -17,11 +17,18 @@ const NET_NODE_REF_RE = /^(?:IMP-net-node|PIN-[A-Za-z0-9_-]+-net-node|COD-net-no
 const NET_NODE_PIN_ID_RE = /^PIN-[A-Za-z0-9_-]+-net-node$/i;
 const DEFAULT_CORE_LIBRARY_PIN_KEYS = ["net-wallet", "net-miniscript"];
 const LINE_PIN_RE = /^\d+(?:-\d+)?$/;
+const GRV_TARGET_ID_RE = /^GRV-[0-9]+$/;
+const META_GRV_LINK_TYPES = new Set(["refutes", "supersedes"]);
+const META_GRV_CLAIM_RE =
+  /^(?:(?:in|for|on|at)\s+[^,\n\r\u2028\u2029]{1,140},\s+)?(?:(?:the\s+)?(?:merged|archived|prior|earlier)\s+)?(?:(?:graveyard|null-result|audit|review)\s+(?:record|note)\s+)?grv-[0-9]+\b|^(?:the\s+)?(?:merged|archived|prior|earlier)\s+(?:graveyard|null-result)\s+(?:record|note)\b/i;
+const META_GRV_TITLE_RE =
+  /^(?:(?:a|the)\s+)?(?:(?:merged|archived|prior|earlier)\s+)?(?:null-result|graveyard)\s+(?:record|note)\b|^(?:merged|archived|prior|earlier)\s+[^\n\r\u2028\u2029:]{0,40}\b(?:audit|review|note)\s+(?:cites|claims|states|misstates|undercounts|overcounts|omits|falsely|assigns|labels|swaps|lists|calls|says|counts|uses)\b|^grv-[0-9]+\b/i;
 const AMENDMENT_EXEMPT_RULES = new Set([
   "finding.pin-required",
   "finding.out-of-scope-rpc",
   "finding.out-of-scope-excluded-pin",
   "finding.unsolicited-aux-informational",
+  "finding.meta-graveyard-informational",
 ]);
 
 /**
@@ -212,10 +219,36 @@ function excludedKeyFromTarget(target: string, excludedPins: ReadonlySet<string>
   return null;
 }
 
+function isMetaGraveyardFinding(
+  targets: readonly string[],
+  links: readonly LinkEntry[],
+  title: string,
+  claim: string,
+): boolean {
+  if (targets.some((t) => GRV_TARGET_ID_RE.test(t))) return true;
+  if (
+    links.some(
+      (l) =>
+        l.type !== undefined &&
+        META_GRV_LINK_TYPES.has(l.type) &&
+        l.target !== undefined &&
+        GRV_TARGET_ID_RE.test(l.target),
+    )
+  ) {
+    return true;
+  }
+  const trimmedClaim = claim.trim();
+  if (trimmedClaim.length > 0 && META_GRV_CLAIM_RE.test(trimmedClaim)) return true;
+  const trimmedTitle = title.trim();
+  if (trimmedTitle.length > 0 && META_GRV_TITLE_RE.test(trimmedTitle)) return true;
+  return false;
+}
+
 /**
  * Check one parsed record front matter against the mission-scope rules.
- * Findings get Rules 0/A/B1/B2/C/U1; graveyard records get only Rule A (Qt/GUI out of scope), preserving the
- * finding-only distinctions for pins, RPC paths, net-node scope, excluded pins and unsolicited informationals.
+ * Findings get Rules 0/A/B1/B2/C/U1/M1; graveyard records get only Rule A (Qt/GUI out of scope), preserving the
+ * finding-only distinctions for pins, RPC paths, net-node scope, excluded pins, unsolicited informationals, and
+ * meta-graveyard informational critiques.
  *
  * Issue limits (#50963): core-library targets come from `policy/strata.yaml` `core_library_pin_keys` and are exempt
  * from Rule B2 unless the finding explicitly targets `net-node`, which still enforces B2. The points classifier's
@@ -226,7 +259,7 @@ function excludedKeyFromTarget(target: string, excludedPins: ReadonlySet<string>
 export function checkFindingRecordScope(
   filePath: string,
   data: Record<string, unknown>,
-  opts: { branch?: BranchInfo; body?: string; policy?: Policy; amendment?: boolean } = {},
+  opts: { branch?: BranchInfo; body?: string; policy?: Policy; amendment?: boolean; taskSubject?: string } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
   if (GRAVEYARD_MD_RE.test(filePath)) {
@@ -417,6 +450,24 @@ export function checkFindingRecordScope(
     }
   }
 
+  // Rule M1 (#102289): Reject standalone informational findings whose subject is disputing merged `GRV-*` graveyard /
+  // null-result prose on non-`#misalignment` tasks (bypassing `null_result_daily_cap` and retiring real research tasks
+  // unanswered). Genuine `low+` upstream defects citing a `GRV-*`, prior-art `cites` links on informational code/spec
+  // findings, `#misalignment` verification tasks, and amendments to pre-existing merged records stay allowed.
+  const isMisalignmentSubject = typeof opts.taskSubject === "string" && opts.taskSubject.endsWith("#misalignment");
+  if (!opts.amendment && !isMisalignmentSubject) {
+    const claimedSeverity = typeof data.claimed_severity === "string" ? data.claimed_severity : "";
+    if (claimedSeverity === "informational" && isMetaGraveyardFinding(targets, links, title, claim)) {
+      issues.push(
+        err(
+          filePath,
+          "finding.meta-graveyard-informational",
+          "informational findings disputing merged GRV-* graveyard/null-result prose are out of scope on non-misalignment tasks (#102289); report real upstream code/spec defects as low+ findings, or refute/supersede graveyard records via a linked graveyard/GRV-* record or platform errata issue",
+        ),
+      );
+    }
+  }
+
   return issues;
 }
 
@@ -440,7 +491,7 @@ export function checkFindingMissionScope(
   contents: Record<string, string>,
   files: PrFile[],
   policy: Policy,
-  opts: { branch?: BranchInfo; baseContents?: Record<string, string> } = {},
+  opts: { branch?: BranchInfo; baseContents?: Record<string, string>; taskSubject?: string } = {},
 ): Issue[] {
   if (opts.branch?.kind === "maintainer") return [];
   const out: Issue[] = [];
@@ -472,12 +523,12 @@ export function checkFindingMissionScope(
       const baseViolations = new Set<string>();
       if (baseData !== undefined) {
         const baseIssues = checkFindingRecordScope(f.path, baseData, {
-          branch: opts.branch, body: baseBody, policy,
+          branch: opts.branch, body: baseBody, policy, taskSubject: opts.taskSubject,
         });
         for (const issue of baseIssues) baseViolations.add(`${issue.rule}\u0000${issue.message}`);
       }
       const headIssues = checkFindingRecordScope(f.path, parsed.data, {
-        branch: opts.branch, body: parsed.body, policy,
+        branch: opts.branch, body: parsed.body, policy, taskSubject: opts.taskSubject,
       });
       for (const issue of headIssues) {
         if (AMENDMENT_EXEMPT_RULES.has(issue.rule) && baseViolations.has(`${issue.rule}\u0000${issue.message}`)) continue;
@@ -485,7 +536,7 @@ export function checkFindingMissionScope(
       }
     } else {
       out.push(...checkFindingRecordScope(f.path, parsed.data, {
-        branch: opts.branch, body: parsed.body, policy, amendment: f.status === "modified",
+        branch: opts.branch, body: parsed.body, policy, amendment: f.status === "modified", taskSubject: opts.taskSubject,
       }));
     }
   }

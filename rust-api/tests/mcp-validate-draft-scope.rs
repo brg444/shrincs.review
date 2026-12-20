@@ -207,3 +207,60 @@ fn validate_draft_checks_graveyard_task_required_from_frontmatter_lease_when_bra
         "{res_warn}"
     );
 }
+
+#[test]
+fn validate_draft_rejects_informational_meta_graveyard_findings_except_misalignment_and_low_plus() {
+    let env = Env::new();
+    let ctx = env.app.ctx(Db::hold(&env.db));
+    let caller = ToolCaller::default();
+    ctx.db
+        .run(
+            "INSERT INTO tasks (id, kind, title, scope, skill_track, min_tier, slots, points_basis, base_state, subject, available_at, imported_at) VALUES \
+             ('TASK-999100', 'lead-research', 'MISALIGNMENT cross-check (MIS-000100)', 'Verify MIS-000100', 'general', 'T1', 5, 'by-outcome', 'open', 'MIS-000100#misalignment', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+    let validate = |path: &str, content: &str, branch: Option<&str>| -> Value {
+        let mut args = json!({ "path": path, "content": content });
+        if let Some(b) = branch {
+            args["branch"] = b.into();
+        }
+        let out = call_tool(&ctx, "validate_draft", Some(&args), &caller).unwrap();
+        js::parse(&out).unwrap()
+    };
+
+    // 1. Informational finding targeting a GRV-* record on an ordinary task -> rejected (#102289).
+    let target_grv = finding_draft("Spec note cites wrong line", "SHRINCS.md")
+        .replace("targets: [SPC-example]", "targets: [GRV-083058, SPC-example]");
+    let res_target = validate("findings/FND-099902/finding.md", &target_grv, Some("t/TASK-000001/1/FND-099902"));
+    assert_eq!(res_target["ok"], false, "{res_target}");
+    assert!(rule_present(&res_target, "finding.meta-graveyard-informational"), "{res_target}");
+
+    // 2. Evasion: omits GRV-* from targets, but claim critiques a GRV-* record -> still rejected.
+    let prose_grv = finding_draft("Archived audit note cites nonexistent symbol", "SHRINCS.md").replace(
+        "claim: Under a specific input, the specification text disagrees with the code.",
+        "claim: GRV-077069 falsely claims an exhaustive grep found only 17 call sites.",
+    );
+    let res_prose = validate("findings/FND-099902/finding.md", &prose_grv, Some("t/TASK-000001/1/FND-099902"));
+    assert_eq!(res_prose["ok"], false, "{res_prose}");
+    assert!(rule_present(&res_prose, "finding.meta-graveyard-informational"), "{res_prose}");
+
+    // 3. Genuine informational code/spec finding citing a GRV-* as prior art in links -> allowed.
+    let genuine_cites = finding_draft("Spec omits seed reuse boundary", "SHRINCS.md").replace(
+        "links:\n  - type: about\n    target: SPC-example",
+        "links:\n  - type: about\n    target: SPC-example\n  - type: cites\n    target: GRV-000001",
+    );
+    let res_cites = validate("findings/FND-099902/finding.md", &genuine_cites, Some("t/TASK-000001/1/FND-099902"));
+    assert!(!rule_present(&res_cites, "finding.meta-graveyard-informational"), "{res_cites}");
+
+    // 4. Low+ finding referencing a GRV-* (genuine security defect overturning a null result) -> allowed.
+    let low_grv = target_grv.replace("claimed_severity: informational", "claimed_severity: low");
+    let res_low = validate("findings/FND-099902/finding.md", &low_grv, Some("t/TASK-000001/1/FND-099902"));
+    assert!(!rule_present(&res_low, "finding.meta-graveyard-informational"), "{res_low}");
+
+    // 5. #misalignment task subject from SQLite -> exempt from Rule M1.
+    let mis_grv = target_grv.replace("task: TASK-000001", "task: TASK-999100");
+    let res_mis = validate("findings/FND-099902/finding.md", &mis_grv, Some("t/TASK-999100/1/FND-099902"));
+    assert!(!rule_present(&res_mis, "finding.meta-graveyard-informational"), "{res_mis}");
+}

@@ -75,6 +75,18 @@ static QT_GUI_TEXT_RE: LazyLock<Folded> = LazyLock::new(|| {
     )
 });
 
+static GRV_TARGET_ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^GRV-[0-9]+$").unwrap());
+static META_GRV_CLAIM_RE: LazyLock<Folded> = LazyLock::new(|| {
+    Folded::new(
+        r"^(?:(?:in|for|on|at)[\s]+[^,\n\r\x{2028}\x{2029}]{1,140},[\s]+)?(?:(?:the[\s]+)?(?:merged|archived|prior|earlier)[\s]+)?(?:(?:graveyard|null-result|audit|review)[\s]+(?:record|note)[\s]+)?grv-[0-9]+\b|^(?:the[\s]+)?(?:merged|archived|prior|earlier)[\s]+(?:graveyard|null-result)[\s]+(?:record|note)\b",
+    )
+});
+static META_GRV_TITLE_RE: LazyLock<Folded> = LazyLock::new(|| {
+    Folded::new(
+        r"^(?:(?:a|the)[\s]+)?(?:(?:merged|archived|prior|earlier)[\s]+)?(?:null-result|graveyard)[\s]+(?:record|note)\b|^(?:merged|archived|prior|earlier)[\s]+[^\n\r\x{2028}\x{2029}:]{0,40}\b(?:audit|review|note)[\s]+(?:cites|claims|states|misstates|undercounts|overcounts|omits|falsely|assigns|labels|swaps|lists|calls|says|counts|uses)\b|^grv-[0-9]+\b",
+    )
+});
+
 struct PinEntry<'a> {
     pin: Option<&'a str>,
     path: Option<&'a str>,
@@ -226,12 +238,33 @@ fn excluded_key_from_target<'a>(target: &str, excluded: &'a IndexSet<String>) ->
     None
 }
 
+fn is_meta_graveyard_finding(targets: &[&str], links: &[LinkEntry<'_>], title: &str, claim: &str) -> bool {
+    if targets.iter().any(|t| GRV_TARGET_ID_RE.is_match(t)) {
+        return true;
+    }
+    if links.iter().any(|l| {
+        matches!(l.link_type, Some("refutes" | "supersedes")) && l.target.is_some_and(|t| GRV_TARGET_ID_RE.is_match(t))
+    }) {
+        return true;
+    }
+    let trimmed_claim = js::trim(claim);
+    if !trimmed_claim.is_empty() && META_GRV_CLAIM_RE.is_match(trimmed_claim) {
+        return true;
+    }
+    let trimmed_title = js::trim(title);
+    if !trimmed_title.is_empty() && META_GRV_TITLE_RE.is_match(trimmed_title) {
+        return true;
+    }
+    false
+}
+
 #[derive(Default)]
 pub struct FindingScopeOpts<'a> {
     pub branch: Option<&'a BranchInfo>,
     pub body: Option<&'a str>,
     pub policy: Option<&'a Policy>,
     pub amendment: bool,
+    pub task_subject: Option<&'a str>,
 }
 
 fn is_amendment_exempt_rule(rule: &str) -> bool {
@@ -241,11 +274,12 @@ fn is_amendment_exempt_rule(rule: &str) -> bool {
             | "finding.out-of-scope-rpc"
             | "finding.out-of-scope-excluded-pin"
             | "finding.unsolicited-aux-informational"
+            | "finding.meta-graveyard-informational"
     )
 }
 
 /// Check an amended finding against both its base and head records.
-/// Rule 0/B1/C/U1 violations already present in the base record remain exempt; newly introduced violations are reported.
+/// Rule 0/B1/C/U1/M1 violations already present in the base record remain exempt; newly introduced violations are reported.
 pub fn check_finding_record_scope_with_base(
     file_path: &str,
     data: &Value,
@@ -255,9 +289,9 @@ pub fn check_finding_record_scope_with_base(
     if !opts.amendment {
         return check_finding_record_scope(file_path, data, opts);
     }
-    let base_opts = FindingScopeOpts { branch: opts.branch, body: opts.body, policy: opts.policy, amendment: false };
+    let base_opts = FindingScopeOpts { branch: opts.branch, body: opts.body, policy: opts.policy, amendment: false, task_subject: opts.task_subject };
     let base_issues = check_finding_record_scope(file_path, base_data, base_opts)?;
-    let head_opts = FindingScopeOpts { branch: opts.branch, body: opts.body, policy: opts.policy, amendment: false };
+    let head_opts = FindingScopeOpts { branch: opts.branch, body: opts.body, policy: opts.policy, amendment: false, task_subject: opts.task_subject };
     let head_issues = check_finding_record_scope(file_path, data, head_opts)?;
     Ok(head_issues
         .into_iter()
@@ -480,6 +514,22 @@ pub fn check_finding_record_scope(file_path: &str, data: &Value, opts: FindingSc
                     "unsolicited informational findings targeting external/inventory-only ecosystem software are out of scope; submit low+ findings or use assigned tasks",
                 ));
             }
+        }
+    }
+
+    // Rule M1 (#102289): Reject standalone informational findings whose subject is disputing merged `GRV-*` graveyard /
+    // null-result prose on non-`#misalignment` tasks (bypassing `null_result_daily_cap` and retiring real research tasks
+    // unanswered). Genuine `low+` upstream defects citing a `GRV-*`, prior-art `cites` links on informational code/spec
+    // findings, `#misalignment` verification tasks, and amendments to pre-existing merged records stay allowed.
+    let is_misalignment_subject = opts.task_subject.is_some_and(|s| s.ends_with("#misalignment"));
+    if !opts.amendment && !is_misalignment_subject {
+        let claimed_severity = str_field("claimed_severity");
+        if claimed_severity == "informational" && is_meta_graveyard_finding(&targets, &links, title, claim) {
+            issues.push(err(
+                file_path,
+                "finding.meta-graveyard-informational",
+                "informational findings disputing merged GRV-* graveyard/null-result prose are out of scope on non-misalignment tasks (#102289); report real upstream code/spec defects as low+ findings, or refute/supersede graveyard records via a linked graveyard/GRV-* record or platform errata issue",
+            ));
         }
     }
 

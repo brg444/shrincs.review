@@ -1122,11 +1122,26 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
     if matches!(kind, "finding" | "graveyard") {
         let amendment = kind == "finding"
             && ctx.repo.as_ref().is_some_and(|r| r.findings.iter().any(|b| b.finding.path == path));
+        let mut task_id = branch
+            .and_then(|b| b.task.as_deref())
+            .filter(|s| !s.is_empty())
+            .or_else(|| string("task").filter(|s| !s.is_empty()))
+            .map(str::to_owned);
+        if task_id.is_none()
+            && let Some(lease) = string("lease").filter(|l| l.starts_with("LSE-"))
+        {
+            task_id = ctx.db.get::<String>("SELECT task FROM leases WHERE id = ?", [lease])?;
+        }
+        let task_subject = match task_id.as_deref() {
+            Some(tid) => ctx.db.get::<Option<String>>("SELECT subject FROM tasks WHERE id = ?", [tid])?.flatten(),
+            None => None,
+        };
         issues.extend(check_finding_record_scope(path, &data, FindingScopeOpts {
             branch,
             body: Some(&body),
             policy: Some(&ctx.policy),
             amendment,
+            task_subject: task_subject.as_deref(),
         })?);
     }
     issues.extend(lint_draft_record_content(&data, &body, path, &ctx.policy)?);
