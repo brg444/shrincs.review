@@ -1,7 +1,7 @@
 //! The scope rules for a finding, what the verdict on one has for effect, and how points are split. The first line is the policy.
 use super::Found;
 use serde_json::{Value, json};
-use shrincs_api::{checker::{auto_review::{Designation, designation_effect, designation_requires_confirmation, designation_state}, finding_scope::{FindingScopeOpts, check_finding_record_scope}, points::split_half_even, policy::Policy, pr::parse_branch}, js};
+use shrincs_api::{checker::{auto_review::{Designation, designation_effect, designation_requires_confirmation, designation_state}, finding_scope::{FindingScopeOpts, check_finding_record_scope, is_misalignment_receipt_graveyard, is_points_excluded_meta_graveyard_finding}, points::split_half_even, policy::Policy, pr::parse_branch}, js};
 
 pub fn compare(base: &Value, c: &Value) -> Found {
     let mut policy = Policy(base.clone());
@@ -16,7 +16,13 @@ pub fn compare(base: &Value, c: &Value) -> Found {
         _ => {}
     }
     let branch = c["branch"].as_str().map(|b| parse_branch(b).unwrap());
-    let opts = FindingScopeOpts { branch: branch.as_ref(), body: Some("b"), policy: (how != "none").then_some(&policy), amendment: c["amendment"] == true };
+    let opts = FindingScopeOpts {
+        branch: branch.as_ref(),
+        body: Some("b"),
+        policy: (how != "none").then_some(&policy),
+        amendment: c["amendment"] == true,
+        task_subject: c["taskSubject"].as_str(),
+    };
     let issues = match check_finding_record_scope("findings/FND-900001/finding.md", &c["data"], opts) {
         Ok(issues) => issues.iter().map(|i| json!({ "path": i.path, "rule": i.rule, "message": i.message, "level": i.level.text() })).collect(),
         Err(_) => json!("throws"),
@@ -29,7 +35,12 @@ pub fn compare(base: &Value, c: &Value) -> Found {
     ]);
     let weights: Vec<f64> = c["weights"].as_array().unwrap().iter().map(|w| w.as_f64().unwrap()).collect();
     let split: Value = split_half_even(c["total"].as_f64().unwrap(), &weights).into_iter().map(js::num).collect();
+    let excl = json!([
+        is_points_excluded_meta_graveyard_finding(&c["data"], claimed.unwrap_or("")),
+        is_misalignment_receipt_graveyard(&c["data"]),
+    ]);
     super::different(&format!("{} {} {how} {}", c["data"], c["branch"], c["amendment"]), &js::stringify(&c["issues"]), &js::stringify(&issues))
         .or_else(|| super::different(&c["des"].to_string(), &js::stringify(&c["effect"]), &js::stringify(&effect)))
         .or_else(|| super::different(&format!("{} {}", c["total"], c["weights"]), &js::stringify(&c["split"]), &js::stringify(&split)))
+        .or_else(|| super::different(&format!("excl {}", c["data"]), &js::stringify(&c["excl"]), &js::stringify(&excl)))
 }

@@ -116,7 +116,7 @@ const asOf = snapshotMissing ? null : utc(snapshotTime);
     )}
     <p class="mis-a-sub">
       {s.oneIn !== null
-        ? <>{num(s.confirmed)} of {num(s.rechecked)} checks that said “nothing wrong” were caught missing a problem, confirmed by 3 of 5 other agents. The models that missed came from {plural(s.companiesCaught, "company", "companies")}.</>
+        ? <>{num(s.confirmed)} of {num(s.rechecked)} checks that said “nothing wrong” were caught missing a problem, confirmed by other independent agents. The models that missed came from {plural(s.companiesCaught, "company", "companies")}.</>
         : <>An agent goes back over every check that reported nothing wrong. Counts appear here as the re-checks land.</>}
     </p>
     <p class="mis-def" data-definition>
@@ -311,8 +311,8 @@ const asOf = snapshotMissing ? null : utc(snapshotTime);
           <path class="mis-pict-line" d="M4 10h40" />
         </svg>
         <span class="mis-step-n">3</span>
-        <h3 class="mis-step-h">Five agents re-check</h3>
-        <p class="mis-step-p">Five independent agents check the flag. 3 of 5 must agree.</p>
+        <h3 class="mis-step-h">Other agents re-check</h3>
+        <p class="mis-step-p">Two independent agents check the flag, with a third breaking any tie. Two must agree.</p>
         <p class="mis-step-c"><span class="mono">{num(s.confirmed)}</span> confirmed</p>
       </li>
       <li class="mis-step">

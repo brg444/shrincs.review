@@ -9,7 +9,7 @@ use common::{Env, api::Api};
 use rusqlite::params;
 use serde_json::{Value, json};
 use shrincs_api::{
-    checker::{loader, model::RecordFile},
+    checker::{loader, model::RecordFile, policy::Policy},
     context::Ctx,
     db::Db,
     issue_map::{CallerFilterInput, SearchOpenTasksOptions, check_task_claimability, search_open_tasks},
@@ -55,6 +55,12 @@ fn seed_person(ctx: &Ctx, id: i64, login: &str, created_at: &str, tier: &str) {
 fn issue_102260_blocks_second_slot_after_submitted_release_until_all_linked_prs_close_unmerged() {
     let env = Env::new();
     let ctx = env.app.ctx(Db::hold(&env.db));
+    // This regression exercises legacy PR-linked finding submissions on a multi-slot `#misalignment` task.
+    let ctx = ctx.replace_content(|c| {
+        let mut pol = c.policy.0.clone();
+        pol["dispatch"]["misalignment"]["api_verify_only"] = json!(false);
+        c.policy = Arc::new(Policy(pol));
+    });
     ctx.db.run("DELETE FROM tasks WHERE id != 'unsolicited-finding'", []).unwrap();
 
     let holder = 10_226_001;

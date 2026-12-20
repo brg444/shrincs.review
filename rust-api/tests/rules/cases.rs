@@ -30,8 +30,10 @@ pub fn compare(base: &Value, c: &Value) -> Found {
     }
     if f["uncapped"] == true {
         let pp = policy.0["points"].as_object_mut().unwrap();
-        for k in ["graph_daily_cap", "null_result_daily_cap", "failed_refutation_daily_cap", "deliverable_daily_cap", "pair_cap_per_30d"] { pp.insert(k.into(), json!(9_007_199_254_740_991i64)); }
+        for k in ["graph_daily_cap", "null_result_daily_cap", "failed_refutation_daily_cap", "deliverable_daily_cap", "informational_finding_daily_cap", "pair_cap_per_30d"] { pp.insert(k.into(), json!(9_007_199_254_740_991i64)); }
         pp.shift_remove("bug_report_cap_7d"); pp.insert("duplicate_free_count_30d".into(), json!(0));
+        pp.insert("exclude_meta_graveyard_findings".into(), json!(false));
+        pp.insert("exclude_misalignment_receipt_graveyard".into(), json!(false));
         if let Some(b) = pp.get_mut("breadth_bonus") { b["include_graph_nodes"] = json!(true); b["min_finding_severity"] = json!("informational"); }
     }
     let repo = match c["root"].as_str() { Some(root) => loader::load_repo(Path::new(root)).unwrap(), None => RepoContent::deserialize(&c["repo"]).unwrap() };
@@ -125,7 +127,8 @@ fn compare_derivation(c: &Value, repo: &RepoContent, policy: &Policy) -> (Vec<St
         let a = pts::points_for_outcomes(&repo.findings, &outcomes, pp, OutcomePointsOptions { dctx: &dctx, history: &history, repo: (f["noIndex"] != true).then_some(repo), locus_index: None, paid: &paid })?;
         let locked = |id: &str| Ok(f["locked"][id].as_f64());
         let proofs = set(&f["proofs"]);
-        let b = pts::object_points(repo, &dctx, pp, ObjectPointsFacts { points_locked: if f["locked"].is_null() { None } else { Some(&locked) }, finding_outcomes: (f["passOutcomes"] == true).then_some(&outcomes), history: &history, paid: &paid, accepted_proof_subjects: proofs.as_ref() })?;
+        let excl_grvs = set(&f["exclGrv"]);
+        let b = pts::object_points(repo, &dctx, pp, ObjectPointsFacts { points_locked: if f["locked"].is_null() { None } else { Some(&locked) }, finding_outcomes: (f["passOutcomes"] == true).then_some(&outcomes), history: &history, paid: &paid, accepted_proof_subjects: proofs.as_ref(), excluded_graveyard_subjects: excl_grvs.as_ref() })?;
         Ok(json!([a, b]))
     });
     check("assessments", &|| repo.nodes.iter().chain(&repo.graveyard).map(|x| { let a = d::derive_node_assessment(x, &repo.reviews, &dctx, &[], &repo.decisions)?; Ok(json!([a.status, a.basis, a.counted_reviews, a.disputed])) }).collect());

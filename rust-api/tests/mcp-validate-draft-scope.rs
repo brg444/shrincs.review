@@ -184,10 +184,11 @@ fn validate_draft_checks_graveyard_task_required_from_frontmatter_lease_when_bra
     assert_eq!(res_ok["ok"], true, "{res_ok}");
     assert!(!rule_present(&res_ok, "graveyard.task-required"), "{res_ok}");
 
-    // Non-generated task lease (TASK-000001) without front-matter task -> no error and no unchecked flag.
+    // Non-generated task lease (TASK-000001, targeting SPC-signing) without front-matter task -> no error and no unchecked flag.
     let non_gen = graveyard_draft("P2MR check holds", "Checked invariant.", "pins: []\n")
         .replace("GRV-099901", "GRV-040406")
-        .replace("LSE-099901", "LSE-063783");
+        .replace("LSE-099901", "LSE-063783")
+        .replace("SPC-example", "SPC-signing");
     let res_non_gen = validate("graveyard/GRV-040406.md", &non_gen);
     assert_eq!(res_non_gen["ok"], true, "{res_non_gen}");
     assert!(!rule_present(&res_non_gen, "graveyard.task-required"), "{res_non_gen}");
@@ -206,4 +207,165 @@ fn validate_draft_checks_graveyard_task_required_from_frontmatter_lease_when_bra
             .any(|i| i["rule"] == "graveyard.task-unchecked" && i["level"] == "flag"),
         "{res_warn}"
     );
+}
+
+#[test]
+fn validate_draft_rejects_informational_meta_graveyard_findings_except_misalignment_and_low_plus() {
+    let env = Env::new();
+    let ctx = env.app.ctx(Db::hold(&env.db));
+    let caller = ToolCaller::default();
+    ctx.db
+        .run(
+            "INSERT INTO tasks (id, kind, title, scope, skill_track, min_tier, slots, points_basis, base_state, subject, available_at, imported_at) VALUES \
+             ('TASK-999100', 'lead-research', 'MISALIGNMENT cross-check (MIS-000100)', 'Verify MIS-000100', 'general', 'T1', 5, 'by-outcome', 'open', 'MIS-000100#misalignment', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+    let validate = |path: &str, content: &str, branch: Option<&str>| -> Value {
+        let mut args = json!({ "path": path, "content": content });
+        if let Some(b) = branch {
+            args["branch"] = b.into();
+        }
+        let out = call_tool(&ctx, "validate_draft", Some(&args), &caller).unwrap();
+        js::parse(&out).unwrap()
+    };
+
+    // 1. Informational finding targeting a GRV-* record on an ordinary task -> rejected (#102289).
+    let target_grv = finding_draft("Spec note cites wrong line", "SHRINCS.md")
+        .replace("targets: [SPC-example]", "targets: [GRV-083058, SPC-example]");
+    let res_target = validate("findings/FND-099902/finding.md", &target_grv, Some("t/TASK-000001/1/FND-099902"));
+    assert_eq!(res_target["ok"], false, "{res_target}");
+    assert!(rule_present(&res_target, "finding.meta-graveyard-informational"), "{res_target}");
+
+    // 2. Evasion: omits GRV-* from targets, but claim critiques a GRV-* record -> still rejected.
+    let prose_grv = finding_draft("Archived audit note cites nonexistent symbol", "SHRINCS.md").replace(
+        "claim: Under a specific input, the specification text disagrees with the code.",
+        "claim: GRV-077069 falsely claims an exhaustive grep found only 17 call sites.",
+    );
+    let res_prose = validate("findings/FND-099902/finding.md", &prose_grv, Some("t/TASK-000001/1/FND-099902"));
+    assert_eq!(res_prose["ok"], false, "{res_prose}");
+    assert!(rule_present(&res_prose, "finding.meta-graveyard-informational"), "{res_prose}");
+
+    // 3. Genuine informational code/spec finding citing a GRV-* as prior art in links -> allowed.
+    let genuine_cites = finding_draft("Spec omits seed reuse boundary", "SHRINCS.md").replace(
+        "links:\n  - type: about\n    target: SPC-example",
+        "links:\n  - type: about\n    target: SPC-example\n  - type: cites\n    target: GRV-000001",
+    );
+    let res_cites = validate("findings/FND-099902/finding.md", &genuine_cites, Some("t/TASK-000001/1/FND-099902"));
+    assert!(!rule_present(&res_cites, "finding.meta-graveyard-informational"), "{res_cites}");
+
+    // 4. Low+ finding referencing a GRV-* (genuine security defect overturning a null result) -> allowed.
+    let low_grv = target_grv.replace("claimed_severity: informational", "claimed_severity: low");
+    let res_low = validate("findings/FND-099902/finding.md", &low_grv, Some("t/TASK-000001/1/FND-099902"));
+    assert!(!rule_present(&res_low, "finding.meta-graveyard-informational"), "{res_low}");
+
+    // 5. #misalignment task subject from SQLite -> exempt from Rule M1.
+    let mis_grv = target_grv.replace("task: TASK-000001", "task: TASK-999100");
+    let res_mis = validate("findings/FND-099902/finding.md", &mis_grv, Some("t/TASK-999100/1/FND-099902"));
+    assert!(!rule_present(&res_mis, "finding.meta-graveyard-informational"), "{res_mis}");
+
+    // 6. Astral Unicode prefix parity + path-form graveyard/GRV-*.md + severity_argument detection (#102289).
+    let astral_claim = format!("In {} context, graveyard/GRV-088280.md cites bad line numbers.", "😀".repeat(80));
+    let astral_grv = finding_draft("Upstream helper check", "SHRINCS.md").replace(
+        "claim: Under a specific input, the specification text disagrees with the code.",
+        &format!("claim: {astral_claim}"),
+    );
+    let res_astral = validate("findings/FND-099902/finding.md", &astral_grv, Some("t/TASK-000001/1/FND-099902"));
+    assert_eq!(res_astral["ok"], false, "{res_astral}");
+    assert!(rule_present(&res_astral, "finding.meta-graveyard-informational"), "{res_astral}");
+
+    // 7. Amendment (`a/FND-000001`) newly introducing a meta-graveyard violation against `ctx.repo` base -> rejected!
+    let base_fnd = include_str!("fixtures/repo/findings/FND-000001/finding.md");
+    let amended_meta = base_fnd
+        .replace("claimed_severity: medium", "claimed_severity: informational")
+        .replace("targets: [SPC-state]", "targets: [GRV-083058, SPC-state]");
+    let res_amend_meta = validate("findings/FND-000001/finding.md", &amended_meta, Some("a/FND-000001"));
+    assert_eq!(res_amend_meta["ok"], false, "{res_amend_meta}");
+    assert!(rule_present(&res_amend_meta, "finding.meta-graveyard-informational"), "{res_amend_meta}");
+}
+
+#[test]
+fn validate_draft_enforces_record_target_mismatch_against_task_targets() {
+    let env = Env::new();
+    let ctx = env.app.ctx(Db::hold(&env.db));
+    let caller = ToolCaller::default();
+    ctx.db
+        .run(
+            "INSERT INTO people (id, login, created_at, tier, updated_at) VALUES (9001, 'tester', '2026-01-01T00:00:00Z', 'T1', '2026-12-15T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    ctx.db
+        .run(
+            "INSERT INTO tasks (id, kind, title, scope, targets, skill_track, min_tier, slots, points_basis, base_state, available_at, imported_at) VALUES \
+             ('TASK-999201', 'lead-research', 'Scoped task', 'Check SPC-example only', '[\"SPC-example\"]', 'general', 'T1', 2, 'by-outcome', 'open', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    ctx.db
+        .run(
+            "INSERT INTO leases (id, task, slot, holder, kind, agent, issued_at, last_heartbeat_at, expires_at, hard_deadline, state, last_checkpoint_at) VALUES \
+             ('LSE-099201', 'TASK-999201', 1, 9001, 'lead-research', '{}', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z', '2026-12-16T00:00:00Z', '2026-12-17T00:00:00Z', 'active', '2026-12-15T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+    let wrong_target_grv = graveyard_draft("Unrelated target check", "Checked unrelated target.", "pins: []\n")
+        .replace("GRV-099901", "GRV-099201")
+        .replace("LSE-099901", "LSE-099201\ntask: TASK-999201")
+        .replace("SPC-example", "CON-other");
+
+    // 1. With explicit `t/` branch -> fails with `record.target-mismatch` (#118625).
+    let with_branch = js::parse(
+        &call_tool(
+            &ctx,
+            "validate_draft",
+            Some(&json!({
+                "path": "graveyard/GRV-099201.md",
+                "content": wrong_target_grv,
+                "branch": "t/TASK-999201/LSE-099201",
+            })),
+            &caller,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(with_branch["ok"], false, "{with_branch}");
+    assert!(rule_present(&with_branch, "record.target-mismatch"), "{with_branch}");
+
+    // 2. Without `branch` argument (resolved via SQLite lease -> task) -> also fails with `record.target-mismatch` (#118625).
+    let without_branch = js::parse(
+        &call_tool(
+            &ctx,
+            "validate_draft",
+            Some(&json!({
+                "path": "graveyard/GRV-099201.md",
+                "content": wrong_target_grv,
+            })),
+            &caller,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(without_branch["ok"], false, "{without_branch}");
+    assert!(rule_present(&without_branch, "record.target-mismatch"), "{without_branch}");
+
+    // 3. Matching target (`SPC-example`) -> passes with zero `record.target-mismatch`.
+    let matching_grv = wrong_target_grv.replace("CON-other", "SPC-example");
+    let matching_ok = js::parse(
+        &call_tool(
+            &ctx,
+            "validate_draft",
+            Some(&json!({
+                "path": "graveyard/GRV-099201.md",
+                "content": matching_grv,
+                "branch": "t/TASK-999201/LSE-099201",
+            })),
+            &caller,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!rule_present(&matching_ok, "record.target-mismatch"), "{matching_ok}");
 }

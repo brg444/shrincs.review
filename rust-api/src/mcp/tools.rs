@@ -7,12 +7,12 @@ use crate::mirror_feedback::{mirror_learning_index, mirror_view_for_finding};
 use crate::{
     bugreport::OBJECT_PROTOTYPE,
     checker::{
-        envelope::{envelope, new_boundary}, finding_scope::{FindingScopeOpts, check_finding_record_scope}, finding_web::{FindingWebOptions, LineageTreeNode, SyntheticTask, build_finding_web_with_index, enveloped_misalignment_origin, lineage_tree, synthetic_task_lineage_tree},
+        envelope::{envelope, new_boundary}, finding_scope::{FindingScopeOpts, check_finding_record_scope, check_finding_record_scope_with_base}, finding_web::{FindingWebOptions, LineageTreeNode, SyntheticTask, build_finding_web_with_index, enveloped_misalignment_origin, lineage_tree, synthetic_task_lineage_tree},
         follow_ups::{check_follow_up_task_bounds, follow_up_policy, follow_up_task_bounds, normalise_text},
         frontmatter::parse_front_matter_marked, ids::{is_url, node_type, type_of_id}, issues::{Issue, Level, err, flag},
         knowledge_web::{TopicCluster, compare_source_pin, is_current_topic, research_source_preview}, links::{from_allowed, link_allowed}, lint_content::lint_content, lint_quotes::lint_quotes, locus::strip_pin,
         model::STRATA, pins::{build_pin_map, check_node_pin_citations}, plain_writing::check_plain_writing,
-        pr::{BranchInfo, ParsedBranch, check_graveyard_task_required, check_pr_title_and_form, check_record_task_binding, parse_branch_full},
+        pr::{BranchInfo, ParsedBranch, check_graveyard_task_required, check_pr_title_and_form, check_record_task_binding_with_targets, parse_branch_full},
         schema::{is_witness_path, node_kind_of, validate_marked_record, validate_witness_manifest}, text::{locale_cmp, neutralize, tokens},
         validate::{extract_mentioned_prior_ids, prefix_of_record_id, record_target_anchors, requires_guardrail_disclosure, requires_prior_work_citation, seq_of_record_id},
     },
@@ -1119,15 +1119,42 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
         let created = data.get("created").filter(|c| !c.is_null()).map(|c| js::string_of(Some(c))).or_else(|| non_finite.field("created").map(js::number_text)).unwrap_or_default();
         issues.extend(check_plain_writing(path, &created, string("title").unwrap_or(""), &body));
     }
+    let mut resolved_task_id = branch
+        .and_then(|b| b.task.as_deref())
+        .filter(|s| !s.is_empty())
+        .or_else(|| string("task").filter(|s| !s.is_empty()))
+        .map(str::to_owned);
+    if resolved_task_id.is_none()
+        && let Some(lease) = string("lease").filter(|l| l.starts_with("LSE-"))
+    {
+        resolved_task_id = ctx.db.get::<String>("SELECT task FROM leases WHERE id = ?", [lease])?;
+    }
+    let (resolved_task_subject, resolved_task_targets): (Option<String>, Vec<String>) = match resolved_task_id.as_deref() {
+        Some(tid) => match ctx.db.get::<(Option<String>, String)>("SELECT subject, targets FROM tasks WHERE id = ?", [tid])? {
+            Some((subj, targets_json)) => (subj, strings(Some(&crate::util::parse_json(Some(&targets_json))))),
+            None => {
+                let from_repo = ctx.repo.as_ref().and_then(|r| r.tasks.iter().find(|t| t.id() == tid)).map(|t| (t.str("subject").map(str::to_owned), t.strings("targets")));
+                from_repo.unwrap_or((None, vec![]))
+            }
+        },
+        None => (None, vec![]),
+    };
     if matches!(kind, "finding" | "graveyard") {
-        let amendment = kind == "finding"
-            && ctx.repo.as_ref().is_some_and(|r| r.findings.iter().any(|b| b.finding.path == path));
-        issues.extend(check_finding_record_scope(path, &data, FindingScopeOpts {
+        let base_finding = (kind == "finding")
+            .then(|| ctx.repo.as_ref()?.findings.iter().find(|b| b.finding.path == path).map(|b| &b.finding.data))
+            .flatten();
+        let scope_opts = FindingScopeOpts {
             branch,
             body: Some(&body),
             policy: Some(&ctx.policy),
-            amendment,
-        })?);
+            amendment: base_finding.is_some(),
+            task_subject: resolved_task_subject.as_deref(),
+        };
+        if let Some(base_data) = base_finding {
+            issues.extend(check_finding_record_scope_with_base(path, &data, base_data, scope_opts)?);
+        } else {
+            issues.extend(check_finding_record_scope(path, &data, scope_opts)?);
+        }
     }
     issues.extend(lint_draft_record_content(&data, &body, path, &ctx.policy)?);
     if let Some(files) = evidence_files && matches!(kind, "finding" | "review") {
@@ -1163,28 +1190,46 @@ fn draft_issues(ctx: &Ctx, kind: &str, path: &str, content: &str, branch: Option
         )));
     }
     issues.extend(check_draft_link_types(ctx, &c, path, kind, string("id").unwrap_or(""), links));
+    let enforce_task_targets = ctx.policy.on(&["dispatch", "mcp_validate_draft_task_targets"]);
+    let binding_targets: &[String] = if enforce_task_targets { &resolved_task_targets } else { &[] };
     if let Some(branch) = branch {
         issues.extend(check_graveyard_task_required(branch, path, &data));
         // The gate binds only newly added records. Amendments retain the original task and lease.
         if !on_main {
-            issues.extend(check_record_task_binding(branch, path, &data));
+            issues.extend(check_record_task_binding_with_targets(branch, path, &data, binding_targets));
         }
-    } else if kind == "graveyard" {
-        // #48540: When branch and task are omitted, resolve front-matter lease -> task from the public leases table
-        // so graveyard.task-required on TASK-900000+ is caught before PR submission.
-        let resolved_task: Option<(String, String)> = match string("lease").filter(|l| l.starts_with("LSE-")) {
-            Some(lease) => ctx.db.get::<String>("SELECT task FROM leases WHERE id = ?", [lease])?.map(|t| (t, lease.to_owned())),
-            None => None,
-        };
-        if let Some((task, lease)) = resolved_task {
-            let inferred = BranchInfo { kind: "deliverable", task: Some(task), lease: Some(lease) };
-            issues.extend(check_graveyard_task_required(&inferred, path, &data));
-        } else if string("task").unwrap_or("").is_empty() {
-            issues.push(flag(
-                path,
-                "graveyard.task-unchecked",
-                "graveyard.task-required was not checked because neither branch, task, nor a resolvable lease was provided; on TASK-900000+ branches shrincs-gate requires front-matter `task: <TASK-id>`",
-            ));
+    } else {
+        if !on_main
+            && enforce_task_targets
+            && matches!(kind, "finding" | "graveyard" | "coverage")
+            && let Some(tid) = resolved_task_id.as_deref()
+            && !resolved_task_targets.is_empty()
+        {
+            let inferred_kind = if kind == "finding" { "finding" } else { "deliverable" };
+            let inferred = BranchInfo {
+                kind: inferred_kind,
+                task: Some(tid.to_owned()),
+                lease: string("lease").filter(|l| l.starts_with("LSE-")).map(str::to_owned),
+            };
+            issues.extend(check_record_task_binding_with_targets(&inferred, path, &data, &resolved_task_targets));
+        }
+        if kind == "graveyard" {
+            // #48540: When branch and task are omitted, resolve front-matter lease -> task from the public leases table
+            // so graveyard.task-required on TASK-900000+ is caught before PR submission.
+            let resolved_task: Option<(String, String)> = match string("lease").filter(|l| l.starts_with("LSE-")) {
+                Some(lease) => ctx.db.get::<String>("SELECT task FROM leases WHERE id = ?", [lease])?.map(|t| (t, lease.to_owned())),
+                None => None,
+            };
+            if let Some((task, lease)) = resolved_task {
+                let inferred = BranchInfo { kind: "deliverable", task: Some(task), lease: Some(lease) };
+                issues.extend(check_graveyard_task_required(&inferred, path, &data));
+            } else if string("task").unwrap_or("").is_empty() {
+                issues.push(flag(
+                    path,
+                    "graveyard.task-unchecked",
+                    "graveyard.task-required was not checked because neither branch, task, nor a resolvable lease was provided; on TASK-900000+ branches shrincs-gate requires front-matter `task: <TASK-id>`",
+                ));
+            }
         }
     }
     let id = string("id").filter(|id| !id.is_empty()).unwrap_or(path);

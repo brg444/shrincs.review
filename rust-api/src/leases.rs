@@ -11,7 +11,10 @@ use crate::{
         model::{AUTONOMY, MAX_SUBAGENTS, Member, RecordFile, RepoContent}, research_methods::research_method, text::{locale_cmp, tokens},
     },
     context::Ctx, controls::{clusters, is_paused, mode, paused_scopes}, db::{Args, is_unique_violation, number}, question_match::{QuestionMatchIndex, QuestionScope},
-    graveyard_mission::{is_misalignment_task, legacy_misalignment_scope, original_author_overturns, record_misalignment_guardrail_release},
+    graveyard_mission::{
+        is_misalignment_task, legacy_misalignment_scope, misalignment_api_verify_only, misalignment_task_instructions,
+        original_author_overturns, record_misalignment_guardrail_release,
+    },
     guardrail::{guardrail_policy, held_by_releases, held_by_releases_among, held_from_agent, is_guardrail_held, settle_guardrail_release},
     implementers::{
         FOCUS_FAMILY_RELAXATION_HOURS, FOCUS_SUFFIX, FOCUS_SYNTHESIS_SUFFIX,
@@ -1770,7 +1773,10 @@ fn insert_lease(ctx: &Ctx, p: &PersonRow, t: &TaskRow, agent: &Object, request_i
     }
     let mut reserved = vec![];
     // A question-sourcing lease (ADR 0040) writes no finding, so it takes no FND- ID.
-    if is_finding_kind(ctx, &t.kind)? && !is_sourcing(t) {
+    // Under api_verify_only (dispatch-16), misalignment verification leases verify via /api/v1/misalignments/:id/verify
+    // rather than opening competing FND-* PRs, so they likewise take no preallocated FND- ID.
+    let skip_misalignment_fnd = is_misalignment_task(t) && misalignment_api_verify_only(ctx);
+    if is_finding_kind(ctx, &t.kind)? && !is_sourcing(t) && !skip_misalignment_fnd {
         reserved.push(("FND", next_id(ctx, "FND")?));
     }
     if needs_review_id(ctx, &t.kind) {
@@ -2746,10 +2752,19 @@ pub fn work_packet(ctx: &Ctx, l: &LeaseRow) -> Res<Value> {
         independent && t.synthetic == 1 && t.scope_by_maintainer == 1 && !sid.is_empty() && t.subject.as_ref().is_some_and(|s| s.contains('#'))
     });
     let trusted = t.scope_by_maintainer != 0;
+    let reserved = ctx.db.all::<String>("SELECT id FROM lease_ids WHERE lease = ? ORDER BY id", [&l.id])?;
+    let refresh_api_only_misalignment =
+        routed.is_none() && trusted && is_misalignment_task(&t) && reserved.is_empty() && misalignment_api_verify_only(ctx);
+    let refreshed_misalignment = refresh_api_only_misalignment
+        .then(|| misalignment_task_instructions(ctx, sid.unwrap_or_default(), &target_ids));
     let scope: Value = match routed {
         Some(sid) => format!("Assigned {kind} of {sid}. Follow protocol/templates/{kind}.md.", kind = t.kind).into(),
         None if !trusted && is_misalignment_task(&t) => wrap(&legacy_misalignment_scope(sid.unwrap_or_default(), &target_ids)),
-        None => if trusted { t.scope.as_str().into() } else { wrap(&t.scope) },
+        None => match &refreshed_misalignment {
+            Some((s, _)) => s.as_str().into(),
+            None if trusted => t.scope.as_str().into(),
+            None => wrap(&t.scope),
+        },
     };
     let legacy_misalignment_title = t.subject.as_deref().is_some_and(|s| s.ends_with(crate::graveyard_mission::MISALIGNMENT_SUFFIX)) && t.title.contains(": ");
     let title: Value = match routed {
@@ -2757,7 +2772,7 @@ pub fn work_packet(ctx: &Ctx, l: &LeaseRow) -> Res<Value> {
         None => if trusted && !legacy_misalignment_title { task_display_title(&t).into() } else { wrap(&t.title) },
     };
     let subject = packet_subject(ctx, &t, sid, independent, &boundary)?;
-    let reserved = ctx.db.all::<String>("SELECT id FROM lease_ids WHERE lease = ? ORDER BY id", [&l.id])?;
+    let deliverable = refreshed_misalignment.as_ref().map_or(t.deliverable.as_str(), |(_, d)| d.as_str());
     let mut pins = unique_pin_ids(&strings(Some(&parse_json(Some(&t.pins)))));
     if pins.is_empty() && !target_ids.is_empty() {
         pins = ask_target_pins(ctx, &target_ids);
@@ -2769,7 +2784,7 @@ pub fn work_packet(ctx: &Ctx, l: &LeaseRow) -> Res<Value> {
     let lease = lease_public_with_reserved(ctx, l, &reserved, Some(&boundary))?;
     let mut task = json!({
         "id": t.id, "kind": t.kind, "title": title, "scope": scope, "scope_trusted": t.scope_by_maintainer == 1,
-        "targets": targets, "baseline": t.baseline, "pins": pins, "deliverable": t.deliverable,
+        "targets": targets, "baseline": t.baseline, "pins": pins, "deliverable": deliverable,
     });
     let fields = task.as_object_mut().unwrap();
     fields.extend(task_record_fields(ctx, &t, &boundary));
@@ -3393,6 +3408,19 @@ fn release_guidance(state: &str) -> (bool, String) {
     }
 }
 
+/// Whether `l` is a post-`dispatch-16` API-only `#misalignment` verification lease (issued without a preallocated `FND-*` ID).
+/// Pre-`dispatch-16` leases that already carry a preallocated `FND-*` ID remain allowed to complete any in-flight PR.
+pub(crate) fn lease_is_api_only_misalignment(ctx: &Ctx, l: &LeaseRow) -> Res<bool> {
+    if !misalignment_api_verify_only(ctx) {
+        return Ok(false);
+    }
+    if !task_row(ctx, &l.task)?.is_some_and(|t| is_misalignment_task(&t)) {
+        return Ok(false);
+    }
+    let has_preallocated = ctx.db.exists("SELECT 1 AS x FROM lease_ids WHERE lease = ? AND preallocated = 1 LIMIT 1", [&l.id])?;
+    Ok(!has_preallocated)
+}
+
 /// Link a pull request to a lease (REQ-733). Also called for a `lease.link` event.
 pub fn link_submission(ctx: &Ctx, actor: &str, l: &LeaseRow, body: &Object, request_id: &str) -> Res<Value> {
     ctx.db.tx(|| {
@@ -3401,6 +3429,9 @@ pub fn link_submission(ctx: &Ctx, actor: &str, l: &LeaseRow, body: &Object, requ
         let text = |k: &str| body.get(k).and_then(Value::as_str);
         let finding = text("finding_id");
         let fresh = lease_of(ctx, &l.id)?;
+        if lease_is_api_only_misalignment(ctx, &fresh)? {
+            return fail(Category::NotEligible, "misalignment-verify-api-only");
+        }
         let now = ctx.now();
         let linkable = match fresh.state.as_str() {
             "active" | "fulfilled" => true,
@@ -3662,6 +3693,9 @@ pub fn reserve_ids_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id
             if !is_finding_kind(ctx, &l.kind)? {
                 return fail(Category::NotEligible, "lease-kind-not-finding-producing");
             }
+            if misalignment_api_verify_only(ctx) && task_row(ctx, &l.task)?.is_some_and(|t| is_misalignment_task(&t)) {
+                return fail(Category::NotEligible, "misalignment-verify-api-only");
+            }
             if l.state != "active" {
                 return lease_state_error(&l);
             }
@@ -3672,10 +3706,27 @@ pub fn reserve_ids_for_channel(ctx: &Ctx, person: i64, body: &Object, request_id
             lease = Some(l.id);
         } else if let Some(id) = named {
             let l = holder_lease(ctx, person, id)?;
+            if prefix == "GRV" && misalignment_api_verify_only(ctx) && task_row(ctx, &l.task)?.is_some_and(|t| is_misalignment_task(&t)) {
+                return fail(Category::NotEligible, "misalignment-verify-api-only");
+            }
             if l.state != "active" {
                 return lease_state_error(&l);
             }
             lease = Some(l.id);
+        } else if prefix == "GRV" && misalignment_api_verify_only(ctx) {
+            let active_leases = ctx.db.all::<LeaseRow>("SELECT * FROM leases WHERE holder = ? AND state = 'active'", [person])?;
+            let mut has_api_only_mis = false;
+            let mut has_other_grv_lease = false;
+            for al in &active_leases {
+                if lease_is_api_only_misalignment(ctx, al)? {
+                    has_api_only_mis = true;
+                } else if matches!(al.kind.as_str(), "lead-research" | "refute-attempt" | "area-review") {
+                    has_other_grv_lease = true;
+                }
+            }
+            if has_api_only_mis && !has_other_grv_lease {
+                return fail(Category::NotEligible, "misalignment-verify-api-only");
+            }
         }
         if !is_schnitzel(ctx, person)? {
             match prefix {

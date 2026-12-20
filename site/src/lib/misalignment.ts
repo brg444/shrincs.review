@@ -4,7 +4,7 @@
 // The page's story, in the words a reader sees:
 //   A "Held" result is a check that reported nothing wrong. The re-check sweep sends a dedicated agent back over every
 //   Held result except the ones it wrote itself (the API never hands it its own). When it thinks something was missed
-//   it flags it; five independent agents then re-check the flag and 3 of 5 must
+//   it flags it; two independent agents then re-check the flag (with a third breaking any tie) and 2 must
 //   agree before the miss counts as confirmed. Confirmed misses are written up as findings, naming the model that
 //   missed it; High and Critical ones wait for a human before they count as accepted.
 //
@@ -22,7 +22,7 @@ import { AREA_NAME, SEVERITIES, findingGroup } from "./atlas-view.ts";
 import { CROSS_CHECK_EVENT } from "./board.ts";
 
 const PROMOTED_EVENT = "misalignment-promoted";
-/** The title the API gives the five-agent re-check task of one flag. */
+/** The title the API gives the independent re-check task of one flag. */
 const FLAG_TASK_TITLE = /^MISALIGNMENT cross-check \((MIS-\d+)\) on (GRV-\d+)/;
 /** A company is ranked by rate only once this many of its Held results have been re-checked; smaller ones go to "others". */
 export const MIN_RECHECKED_FOR_RATE = 250;

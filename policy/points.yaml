@@ -1,4 +1,16 @@
 # All values in centipoints (1 pt = 100 cp). 01 §9.2.
+# points-12 (2026-12-20):
+# - Removes gamed meta-graveyard finding payouts (`exclude_meta_graveyard_findings: true`: `finding-accepted`,
+#   `follow-up-credit`, `misalignment-finding-origin-credit`, and breadth counts) and `#misalignment` verification-receipt
+#   graveyard payouts (`exclude_misalignment_receipt_graveyard: true`: `null-result-accepted`, `failed-refutation-accepted`)
+#   retroactively via non-punitive `reconcile-adjust` while keeping innocent assigned reviewers' `review-matched` payouts intact;
+# - Adds matched API verifier compensation (`misalignment_verify_matched: 25`, event `misalignment-verify-matched`) for
+#   winning-side API-only `#misalignment` verifiers (`dispatch-16`);
+# - Adds per-person UTC daily cap on accepted `informational` findings (`informational_finding_daily_cap: 600`,
+#   effective `informational_finding_daily_cap_since: "2026-12-19"`, owner decision 2026-12-20, #102289), matching
+#   `null_result_daily_cap: 600` (6.00 pts/day), lifted in `standing_keys` (`reconcile-adjust`);
+# - Enables `review_match_aligned_with_penalties: true` (#117425) aligning `review_history.matched` with penalty exemptions
+#   and outcome overturns.
 # points-11 (2026-12-15): graded platform report credits (owner decision 2026-12-15, governance/bug-credits.yaml):
 # bug/feature credits graded info/low/medium/high/critical at 25/50/100/200/300 cp (legacy blocker..cosmetic grades kept
 # for entries granted before 2026-12-15), capped at bug_report_cap_7d per reporter in any rolling 7-day window; new
@@ -11,7 +23,7 @@
 # overclaims (0.70x on 2+ tiers), scales Core refutation penalties symmetrically by max(1, mission), makes rejected-object
 # refutations strictly zero-sum, excludes curated graph nodes and 0-share co-authors from +45 pt breadth milestones, keys
 # target saturation decay on the most-saturated cited anchor, and sets guardrail_release to 0.
-version: points-11
+version: points-12
 
 # Base finding & review schedules (1.0x reference before mission-tier multipliers on positive awards).
 finding_accepted: { informational: 50, low: 300, medium: 1600, high: 5000, critical: 10000 }
@@ -43,13 +55,18 @@ overclaim_one_tier_haircut: 0.85
 overclaim_haircut: 0.70
 scale_refutation_penalty_by_mission: true
 review_calibration_bonus: 75
+review_match_aligned_with_penalties: true
 
 # Per-author, per-anchor-target saturation decay on accepted Informational & Low findings only (Medium/High/Critical never decay):
 # 1st-2nd on target: 100%, 3rd-4th: 50%, 5th+: 25%. Prevents splitting one routine observation into a dozen micro-findings.
+# Accepted Informational findings are additionally bounded per person per UTC acceptance day at `informational_finding_daily_cap`
+# (6.00 pts/day, matching `null_result_daily_cap`) starting from `informational_finding_daily_cap_since` (#102289).
 low_finding_target_decay:
   - { max_prior: 2, multiplier: 1.0 }
   - { max_prior: 4, multiplier: 0.5 }
   - { max_prior: null, multiplier: 0.25 }
+informational_finding_daily_cap: 600
+informational_finding_daily_cap_since: "2026-12-19"
 
 # Bounded ~2x mission-tier priority gradient (resolved deterministically by Locus of Defect):
 #   1.50x — SHRINCS Spec, Reference & Formal Proofs (core-protocol) and Bitcoin Core Consensus (core-consensus)
@@ -134,8 +151,11 @@ answer_daily_cap: 400
 question_promoted: 100
 lead_produced_finding: 350
 misalignment_promoted: 300
+misalignment_verify_matched: 25
 misalignment_origin_bonus: 0
 misalignment_finding_origin_share: 0.15
+exclude_meta_graveyard_findings: true
+exclude_misalignment_receipt_graveyard: true
 follow_up_credit: 100
 question_batch_full: 125
 

@@ -692,7 +692,7 @@ export function evaluateGate(input: GateInput, policy: Policy): GateDecision {
     ...r.issues,
     ...checkFollowUpCap(input.contents, policy),
     ...checkFollowUpCreated(input.contents, input.files, input.now ?? new Date().toISOString()),
-    ...checkFindingMissionScope(input.contents, input.files, policy, { branch: r.branch, baseContents: input.baseContents }),
+    ...checkFindingMissionScope(input.contents, input.files, policy, { branch: r.branch, baseContents: input.baseContents, taskSubject: input.lease.task_subject }),
     ...bugCreditChanges(input),
     ...input.treeIssues,
   ].filter((i) => i.level === "error");

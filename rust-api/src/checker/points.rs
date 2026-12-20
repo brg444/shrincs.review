@@ -6,6 +6,7 @@ use super::{
         CountedReview, DeriveContext, FindingOutcome, acceptance_instant, by_subject, classify_reviews, derive_finding, derive_node_status, is_amnesty_promoted_graveyard,
         latest_round, node_accepted_at, node_decision_outcome, raw_authors, supersessions,
     },
+    finding_scope::{is_misalignment_receipt_graveyard, is_points_excluded_meta_graveyard_finding},
     governance::{active_trusted_reporter, bug_credit_subject},
     locus::{Deprioritization, LocusIndex, MissionClassification, MissionInput, Strata, list}, model::{FindingBundle, RecordFile, Records, RepoContent, SEVERITIES, STRATA},
     policy::Policy, text::locale_cmp,
@@ -97,6 +98,8 @@ pub struct ObjectPointsFacts<'a> {
     pub paid: &'a PaidSoFar,
     /// Accepted REQ-908 `PRF-*` proof IDs settled in the ledger (issue #29120).
     pub accepted_proof_subjects: Option<&'a HashSet<String>>,
+    /// Server-identified `#misalignment` verification-receipt or `refuted-finding` graveyard record IDs (#68744).
+    pub excluded_graveyard_subjects: Option<&'a HashSet<String>>,
 }
 
 /// Round half to even (banker's rounding) to an integer.
@@ -674,6 +677,54 @@ struct FindingPointsOptions<'a> {
     cls: &'a MissionClassification,
     /// Counter of prior accepted informational/low findings by (author, anchor target) (`points-9`).
     prior_low: &'a mut HashMap<(i64, String), f64>,
+    /// Counter of paid accepted informational finding centipoints by (author, UTC acceptance day) (`points-12`, #102289).
+    used_info_today: &'a mut HashMap<(i64, String), f64>,
+}
+
+const UNPARSEABLE_ACCEPTANCE_INSTANT: &str = "9999-12-31T23:59:59.999Z";
+
+fn is_iso_day_only(s: &str) -> bool {
+    s.len() == 10 && s.as_bytes().iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
+}
+
+fn valid_acceptance_day(raw: Option<&str>) -> Option<String> {
+    let s = raw.filter(|s| !s.is_empty())?;
+    let inst = acceptance_instant(s);
+    (inst != UNPARSEABLE_ACCEPTANCE_INSTANT).then(|| js::slice(&inst, 0, 10).into_owned())
+}
+
+fn finding_accepted_day(
+    bundle: &FindingBundle,
+    outcome: &FindingOutcome,
+    supporters: &[&CountedReview],
+    review_created: &HashMap<&str, &str>,
+    dctx: &DeriveContext,
+) -> Res<Option<String>> {
+    let f = &bundle.finding;
+    if let Some(dec_id) = outcome.decided_by.as_deref().filter(|s| !s.is_empty()) {
+        let dec = bundle.decisions.iter().find(|d| d.str("id") == Some(dec_id));
+        if let Some(day) = valid_acceptance_day(dec.and_then(|d| d.str("created"))) {
+            return Ok(Some(day));
+        }
+    }
+    if outcome.designation.as_ref().is_some_and(|d| d.get("applied") == Some(&Value::Bool(true)))
+        && let Some(lookup) = &dctx.designation
+        && let Some(des) = lookup(f.id())?
+    {
+        let des_at = des.accepted_since.as_deref().filter(|s| !s.is_empty()).or(Some(des.at.as_str()));
+        if let Some(day) = valid_acceptance_day(des_at) {
+            return Ok(Some(day));
+        }
+    }
+    if !supporters.is_empty() {
+        let need = if outcome.quorum_needed.is_finite() { outcome.quorum_needed.trunc().max(1.0) as usize } else { 1 };
+        let nth = supporters[supporters.len().min(need) - 1];
+        let rev_at = review_created.get(nth.id.as_str()).copied().or(nth.created.as_deref());
+        if let Some(day) = valid_acceptance_day(rev_at) {
+            return Ok(Some(day));
+        }
+    }
+    Ok(valid_acceptance_day(f.str("created")))
 }
 
 enum FindingSlot {
@@ -741,24 +792,50 @@ fn collect_finding_slots(
             let finder_award = round_half_even(rate(pp, "finding_accepted", s)? * m_mult * hazard_mult * haircut);
             let base_review_award = round_half_even(rate(pp, "review_matched_accept", s)? * m_mult);
             let calib_bonus = if overclaimed { positive(pp, "review_calibration_bonus").map_or(0.0, |b| round_half_even(b * m_mult)) } else { 0.0 };
+            let info_daily_cap = cap(pp, "informational_finding_daily_cap");
+            let info_cap_since = pp
+                .get("informational_finding_daily_cap_since")
+                .and_then(Value::as_str)
+                .filter(|s| is_iso_day_only(s));
+            let accepted_day = if s == "informational" {
+                finding_accepted_day(bundle, outcome, &supporters, &created, opts.dctx)?
+            } else {
+                None
+            };
+            let apply_info_daily_cap = s == "informational"
+                && match info_cap_since {
+                    None => true,
+                    Some(since) => accepted_day.as_deref().is_some_and(|d| d >= since),
+                };
             let shares = finder_shares(f);
             let weights: Vec<f64> = shares.iter().map(|sh| sh.1).collect();
-            for (base, (person, _)) in split_half_even(finder_award, &weights).into_iter().zip(shares) {
-                if base == 0.0 {
-                    continue;
-                }
-                let mut cp = base;
-                if rank(s) <= 1 {
-                    let mut prior = 0.0;
-                    for anchor in anchors(opts.cls) {
-                        let n = opts.prior_low.entry((person, anchor.clone())).or_default();
-                        prior = f64::max(prior, *n);
-                        *n += 1.0;
+            let meta_excluded = pp.get("exclude_meta_graveyard_findings") == Some(&Value::Bool(true))
+                && is_points_excluded_meta_graveyard_finding(&f.data, s);
+            if !meta_excluded {
+                for (base, (person, _)) in split_half_even(finder_award, &weights).into_iter().zip(shares) {
+                    if base == 0.0 {
+                        continue;
                     }
-                    cp = round_half_even(base * low_finding_decay_multiplier(prior, pp));
-                }
-                if cp != 0.0 {
-                    slots.push(FindingSlot::Draft(draft(person, cp, "finding-accepted", None)));
+                    let mut cp = base;
+                    if rank(s) <= 1 {
+                        let mut prior = 0.0;
+                        for anchor in anchors(opts.cls) {
+                            let n = opts.prior_low.entry((person, anchor.clone())).or_default();
+                            prior = f64::max(prior, *n);
+                            *n += 1.0;
+                        }
+                        cp = round_half_even(base * low_finding_decay_multiplier(prior, pp));
+                    }
+                    if cp > 0.0 && apply_info_daily_cap {
+                        let day_key = accepted_day.clone().unwrap_or_default();
+                        let used = opts.used_info_today.entry((person, day_key)).or_default();
+                        let pay = js::max(0.0, js::min(cp, info_daily_cap - *used));
+                        *used += pay;
+                        cp = pay;
+                    }
+                    if cp != 0.0 {
+                        slots.push(FindingSlot::Draft(draft(person, cp, "finding-accepted", None)));
+                    }
                 }
             }
             if !supporters.is_empty() {
@@ -865,6 +942,7 @@ pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome
     };
     let missions = MissionClassifier { sp: &sp, pp, locus, prepared };
     let mut prior_low = HashMap::new();
+    let mut used_info_today = HashMap::new();
     let mut duplicates: HashMap<i64, Vec<f64>> = HashMap::new();
     let created = |id: &str| by_id.get(id).and_then(|b| b.finding.str("created")).unwrap_or("");
     let mut ordered: Vec<&FindingOutcome> = outcomes.iter().collect();
@@ -888,6 +966,7 @@ pub fn points_for_outcomes(bundles: &[FindingBundle], outcomes: &[FindingOutcome
             corroborates,
             cls: &cls,
             prior_low: &mut prior_low,
+            used_info_today: &mut used_info_today,
         }, &mut candidates)?);
         if o.state == "duplicate" && !corroborates && let Some(finder) = raw_authors(&b.finding).first() {
             duplicates.entry(*finder).or_default().push(if at.is_finite() { at } else { 0.0 });
@@ -1423,9 +1502,18 @@ pub fn object_points(repo: &RepoContent, dctx: &DeriveContext, pp: &PointsPolicy
         let at = |i: usize| range.get(i).and_then(Value::as_f64).unwrap_or(f64::NAN);
         Ok(js::min(at(1), js::max(at(0), cp.unwrap_or(at(0)))))
     };
+    let exclude_receipt_grv = pp.get("exclude_misalignment_receipt_graveyard") == Some(&Value::Bool(true));
+    let is_excluded_receipt_grv = |subject: &str| {
+        exclude_receipt_grv
+            && (facts.excluded_graveyard_subjects.is_some_and(|s| s.contains(subject))
+                || record_by_id.get(subject).is_some_and(|r| is_misalignment_receipt_graveyard(&r.data)))
+    };
     for a in accepted.iter().filter(|a| a.event != "graph-accepted") {
         let base = match a.event {
             "null-result-accepted" => {
+                if is_excluded_receipt_grv(&a.subject) {
+                    continue;
+                }
                 let mut prior = 0.0;
                 for anchor in anchors(&class[a.subject.as_str()]) {
                     let n = prior_null_by_anchor.entry(anchor).or_default();
@@ -1436,6 +1524,9 @@ pub fn object_points(repo: &RepoContent, dctx: &DeriveContext, pp: &PointsPolicy
                 continue;
             }
             "failed-refutation-accepted" => {
+                if is_excluded_receipt_grv(&a.subject) {
+                    continue;
+                }
                 failed_refutation_cap.pay(a, round_half_even(raw(pp, &["failed_refutation_accepted"]) * multiplier(&a.subject)), pp, &mut out);
                 continue;
             }
@@ -1597,6 +1688,11 @@ fn breadth_bonus_points(
         let Some(o) = o.filter(|o| o.state == "accepted") else { continue };
         let verified = o.verified_severity.as_deref().or(f.str("claimed_severity")).unwrap_or("");
         if sev_rank(verified).unwrap_or(0) < min_finding_rank {
+            continue;
+        }
+        if pp.get("exclude_meta_graveyard_findings") == Some(&Value::Bool(true))
+            && is_points_excluded_meta_graveyard_finding(&f.data, verified)
+        {
             continue;
         }
         let cls = missions.finding(f)?;

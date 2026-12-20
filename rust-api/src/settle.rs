@@ -14,6 +14,7 @@ use crate::{
             CountedReview, DeriveContext, FindingOutcome, classify_reviews, derive_finding, derive_node_assessment, is_amnesty_promoted_graveyard, latest_round,
             node_decision_outcome, raw_authors, supersessions,
         },
+        finding_scope::is_points_excluded_meta_graveyard_finding,
         follow_ups::FOLLOW_UP_SUBJECT_PREFIX,
         governance::bug_credit_subject,
         model::{FindingBundle, RecordFile, RepoContent},
@@ -24,7 +25,9 @@ use crate::{
         },
         policy::Policy,
     },
-    context::Ctx, db::Args, graveyard_mission::{misalignment_finding_origin_credit, misalignment_origin_bonus_drafts}, implementers::QUESTION_SUFFIX, js, linked_accounts::linked_accounts,
+    context::Ctx, db::Args,
+    graveyard_mission::{excluded_misalignment_receipt_graveyard_ids, misalignment_finding_origin_credit, misalignment_origin_bonus_drafts},
+    implementers::QUESTION_SUFFIX, js, linked_accounts::linked_accounts,
     ops::{LedgerInput, post_ledger}, tasks::{derive_ctx_without_designations, memoized_reads}, util::{Error, Res, numbers, parse_json},
 };
 use indexmap::IndexMap;
@@ -165,10 +168,19 @@ pub fn standing_keys(ctx: &Ctx, repo: &Arc<RepoContent>) -> Res<HashSet<String>>
     let mut pp = points_policy(ctx).clone();
     let bonus = js::number_of(pp.get("misalignment_origin_bonus").filter(|v| !v.is_null()).or(Some(&json!(0))));
     let breadth = pp.get("breadth_bonus").filter(|v| js::truthy(Some(v))).cloned();
-    for cap in ["graph_daily_cap", "null_result_daily_cap", "failed_refutation_daily_cap", "deliverable_daily_cap", "pair_cap_per_30d"] {
+    for cap in [
+        "graph_daily_cap",
+        "null_result_daily_cap",
+        "failed_refutation_daily_cap",
+        "deliverable_daily_cap",
+        "informational_finding_daily_cap",
+        "pair_cap_per_30d",
+    ] {
         pp[cap] = MAX_SAFE_INTEGER.into();
     }
     pp["duplicate_free_count_30d"] = 0.into();
+    pp["exclude_meta_graveyard_findings"] = false.into();
+    pp["exclude_misalignment_receipt_graveyard"] = false.into();
     pp["misalignment_origin_bonus"] = js::num(bonus.max(DEFAULT_MISALIGNMENT_ORIGIN_BONUS));
     if let Some(o) = pp.as_object_mut() {
         o.shift_remove("bug_report_cap_7d");
@@ -234,13 +246,18 @@ fn desired_for(ctx: &Ctx, repo: &Arc<RepoContent>, pp: &PointsPolicy) -> Res<(Ve
         GROUP BY p.subject HAVING SUM(p.centipoints) > 0", [],
     )?.into_iter().collect();
     let locked = points_locked(ctx)?;
+    let excluded_grvs = if pp.get("exclude_misalignment_receipt_graveyard") == Some(&Value::Bool(true)) {
+        Some(excluded_misalignment_receipt_graveyard_ids(ctx, repo)?)
+    } else {
+        None
+    };
     let mut out = points_for_outcomes(&repo.findings, &outcomes, pp, OutcomePointsOptions { dctx: &dctx, history: &history, repo: Some(repo), locus_index: None, paid: &paid })?;
     out.extend(follow_up_credit(ctx, &repo.findings, &outcomes, pp)?);
     out.extend(misalignment_origin_bonus_drafts(ctx, repo, pp)?);
     out.extend(misalignment_finding_origin_credit(ctx, repo, &outcomes, pp)?);
     out.extend(object_points(repo, &dctx, pp, ObjectPointsFacts {
         points_locked: Some(&|subject| Ok(locked.get(subject).copied())), finding_outcomes: Some(&outcomes), history: &history, paid: &paid,
-        accepted_proof_subjects: Some(&accepted_proofs),
+        accepted_proof_subjects: Some(&accepted_proofs), excluded_graveyard_subjects: excluded_grvs.as_ref(),
     })?);
     out.retain(is_settled);
     Ok((out, outcomes))
@@ -1005,6 +1022,14 @@ fn settlement_rest_key(ctx: &Ctx, repo: &Arc<RepoContent>) -> Res<Digest32> {
             hstr(&mut h, &id); hopt(&mut h, subject.as_deref()); hstr(&mut h, &authors);
         }
     }
+    if ctx.policy.on(&["points", "exclude_misalignment_receipt_graveyard"]) {
+        let mut excluded: Vec<String> = excluded_misalignment_receipt_graveyard_ids(ctx, repo)?.into_iter().collect();
+        excluded.sort_unstable();
+        hi(&mut h, excluded.len() as i64);
+        for id in excluded {
+            hstr(&mut h, &id);
+        }
+    }
     Ok(hfinish(h))
 }
 
@@ -1137,9 +1162,15 @@ pub fn follow_up_credit(ctx: &Ctx, bundles: &[FindingBundle], outcomes: &[Findin
         return Ok(out);
     }
     let version = pp.get("version").and_then(Value::as_str).unwrap_or("");
+    let exclude_meta = pp.get("exclude_meta_graveyard_findings") == Some(&Value::Bool(true));
     let by_id: FxHashMap<&str, &RecordFile> = bundles.iter().map(|b| (b.finding.id(), &*b.finding)).collect();
     let mut candidates: Vec<(&RecordFile, &str, &str, Vec<i64>)> = Vec::new();
-    for f in outcomes.iter().filter(|o| o.state == "accepted").filter_map(|o| by_id.get(o.id.as_str())) {
+    for o in outcomes.iter().filter(|o| o.state == "accepted") {
+        let Some(f) = by_id.get(o.id.as_str()).copied() else { continue };
+        let eff_sev = o.verified_severity.as_deref().or_else(|| f.str("claimed_severity")).unwrap_or("");
+        if exclude_meta && is_points_excluded_meta_graveyard_finding(&f.data, eff_sev) {
+            continue;
+        }
         let (Some(task), Some(lease)) = (f.str("task"), f.str("lease")) else { continue };
         candidates.push((f, task, lease, f.authors()));
     }

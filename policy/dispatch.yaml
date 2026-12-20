@@ -1,5 +1,5 @@
 # Next-task ordering (REQ-543). Applied in order; ties broken at random among the top candidates (REQ-592).
-version: dispatch-15
+version: dispatch-16
 order:
   - high-critical-review-slots
   - finding-review-slots
@@ -171,3 +171,21 @@ active_window:
 #   (`120` minutes), preventing 2-account sniping and giving `/leases/next` an honest window to assign them randomly.
 allow_backlog_claim: true
 question_pick_delay_minutes: 120
+# MCP `validate_draft` task-target binding parity with `shrincs-gate` (`dispatch-16`, issue #118625).
+mcp_validate_draft_task_targets: true
+# Misalignment verification & graveyard enrollment hygiene (dispatch-16, issues #68744, #102289):
+# - Adaptive 2-slot + tiebreaker quorum: 2 unanimous open-weight/Gemini checks decide immediately (2-0 promotes, 0-2 rejects);
+#   a 1-1 split automatically expands required_checks and task slots to 3 so a third independent verifier breaks the tie.
+# - `api_verify_only: true`: misalignment verification leases do not pre-allocate or reserve FND-/GRV- IDs and direct
+#   verifiers to POST /api/v1/misalignments/:id/verify instead of racing to open competing FND-/GRV- PRs on the same GRV-*.
+# - `require_explicit_verdict: true`: merged GRV-* repo deliverables without an explicit confirm/refute verdict are skipped
+#   rather than silently counted as "refute" by fallback.
+# - `exclude_verification_receipts: true`: enroll_graveyard_mission marks GRV-* verification receipts written for #misalignment
+#   tasks and auto-generated refuted-finding graveyard records as excluded_scope so they cannot loop recursively into the queue.
+misalignment:
+  initial_checks: 2
+  max_checks: 3
+  promote_threshold: 2
+  api_verify_only: true
+  require_explicit_verdict: true
+  exclude_verification_receipts: true

@@ -38,6 +38,10 @@ export interface PresubmitInput {
   evidenceFiles?: readonly string[];
   /** The task's kind, for the path rules. Undefined: the path rules of the kind are not applied. */
   taskKind?: TaskKind;
+  /** The task's subject (e.g. `MIS-000001#misalignment`), when known. */
+  taskSubject?: string;
+  /** The task's declared targets, when known (#118625). */
+  taskTargets?: readonly string[];
   /** Clock (ISO 8601) for the follow-up `created` bound; defaults to the current time. */
   now?: string;
 }
@@ -55,14 +59,14 @@ export function presubmit(input: PresubmitInput, policy: Policy): PresubmitResul
   if (input.body.trim() === "") errors.push(err("PR body", "pr.no-form", "the PR body is blank; fill in the PR form of your task-kind template"));
   const r = checkPr({
     branch: input.branch, title: input.title, body: input.body, commits: input.commits, files: input.files,
-    form: parsePrForm(input.body), taskKind: input.taskKind, taskKindUnverified: input.taskKind === undefined,
+    form: parsePrForm(input.body), taskKind: input.taskKind, taskSubject: input.taskSubject, taskTargets: input.taskTargets, taskKindUnverified: input.taskKind === undefined,
     contents: input.contents, validPins: input.validPins, evidenceFiles: input.evidenceFiles,
   }, policy);
   errors.push(
     ...r.issues,
     ...checkFollowUpCap(input.contents, policy),
     ...checkFollowUpCreated(input.contents, input.files, input.now ?? new Date().toISOString()),
-    ...checkFindingMissionScope(input.contents, input.files, policy, { branch: r.branch }),
+    ...checkFindingMissionScope(input.contents, input.files, policy, { branch: r.branch, taskSubject: input.taskSubject }),
   );
   const kind = r.branch?.kind;
   if (input.taskKind === undefined && (kind === "deliverable" || kind === "finding" || kind === "review")) {
@@ -193,19 +197,37 @@ export function presubmitFromGit(o: PresubmitGitOptions, policy: Policy): Presub
     }));
     evidenceFiles = paths(head, witnessDirs);
   }
+  const localTask = taskMetaOf(o.root, branch);
   o.progress?.phase(`checking pull request rules (${commits.length} commit(s), ${files.length} file(s))`);
-  return presubmit({ branch, title: o.title, body: o.body, commits, files, contents, validPins, evidenceFiles, taskKind: (o.kind as TaskKind | undefined) ?? taskKindOf(o.root, branch) }, policy);
+  return presubmit({
+    branch,
+    title: o.title,
+    body: o.body,
+    commits,
+    files,
+    contents,
+    validPins,
+    evidenceFiles,
+    taskKind: (o.kind as TaskKind | undefined) ?? localTask.kind,
+    taskSubject: localTask.subject,
+    taskTargets: localTask.targets,
+  }, policy);
 }
 
-/** The kind of the branch's task, when the repository holds the task file (`tasks/<TASK-id>.md`). */
-function taskKindOf(root: string, branch: string): TaskKind | undefined {
+/** The kind, subject, and targets of the branch's task, when the repository holds `tasks/<TASK-id>.md`. */
+function taskMetaOf(root: string, branch: string): { kind?: TaskKind; subject?: string; targets?: string[] } {
   const task = parseBranch(branch)?.task;
   const path = task ? join(root, "tasks", `${task}.md`) : undefined;
-  if (!path || !existsSync(path)) return undefined;
+  if (!path || !existsSync(path)) return {};
   try {
-    const kind = parseFrontMatter(readFileSync(path, "utf8"), path).data.kind;
-    return (TASK_KINDS as readonly string[]).includes(kind as string) ? (kind as TaskKind) : undefined;
+    const data = parseFrontMatter(readFileSync(path, "utf8"), path).data;
+    const kind = (TASK_KINDS as readonly string[]).includes(data.kind as string) ? (data.kind as TaskKind) : undefined;
+    const subject = typeof data.subject === "string" && data.subject.length > 0 ? data.subject : undefined;
+    const targets = Array.isArray(data.targets)
+      ? data.targets.filter((t): t is string => typeof t === "string" && t.length > 0)
+      : undefined;
+    return { kind, subject, ...(targets && targets.length > 0 ? { targets } : {}) };
   } catch {
-    return undefined;
+    return {};
   }
 }

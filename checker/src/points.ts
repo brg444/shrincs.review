@@ -1,6 +1,7 @@
 // Points (01 §9.1–9.3, REQ-901–909, policy/points.yaml). Pure: outcomes in, ledger entry drafts out.
 // All amounts are integer centipoints. The API assigns seq/time and appends; nothing is edited (REQ-903).
 import { acceptanceInstant, classifyReviews, deriveFinding, deriveNodeStatus, isAmnestyPromotedGraveyard, nodeAcceptedAt, nodeDecisionOutcome, supersessions, type CountedReview, type DeriveContext, type FindingOutcome } from "./derive.ts";
+import { isMisalignmentReceiptGraveyard, isPointsExcludedMetaGraveyardFinding } from "./finding-scope.ts";
 import { activeTrustedReporter, bugCreditSubject } from "./governance.ts";
 import {
   buildLocusIndex,
@@ -225,7 +226,10 @@ export function lowFindingDecayMultiplier(priorOnTarget: number, pp: Partial<Poi
 }
 
 export interface FindingPointsOptions {
-  ctx: Pick<DeriveContext, "people" | "reviewRecordedAt"> & { policy?: DeriveContext["policy"] };
+  ctx: Pick<DeriveContext, "people" | "reviewRecordedAt"> & {
+    policy?: DeriveContext["policy"];
+    designation?: DeriveContext["designation"];
+  };
   history?: PointsHistory;
   /** When this finding is a duplicate: the canonical finding's receipt time, for the 24 h corroboration window. */
   canonicalReceivedAt?: string;
@@ -234,8 +238,48 @@ export interface FindingPointsOptions {
   locusIndex?: LocusIndex;
   /** Shared per-(author|anchorTarget) counter of prior accepted informational/low findings (`points-9`). */
   priorLowByAuthorAnchor?: Map<string, number>;
+  /** Shared per-(author|utcAcceptanceDay) counter of paid accepted informational findings (`points-12`, #102289). */
+  usedInfoFindingToday?: Map<string, number>;
   /** Shared sliding 30-day `(reviewer|author)` payout timestamps (`points-10`). */
   paidTimestamps?: Map<string, number[]>;
+}
+
+const UNPARSEABLE_ACCEPTANCE_INSTANT = "9999-12-31T23:59:59.999Z";
+const ISO_DAY_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function validAcceptanceDay(raw: string | undefined | null): string | undefined {
+  if (typeof raw !== "string" || raw.length === 0) return undefined;
+  const inst = acceptanceInstant(raw);
+  return inst === UNPARSEABLE_ACCEPTANCE_INSTANT ? undefined : inst.slice(0, 10);
+}
+
+function findingAcceptedDay(
+  bundle: FindingBundle,
+  outcome: FindingOutcome,
+  supporters: readonly CountedReview[],
+  reviewCreatedById: ReadonlyMap<string, string>,
+  ctx: FindingPointsOptions["ctx"],
+): string | undefined {
+  const f = bundle.finding.data;
+  if (typeof outcome.decided_by === "string" && outcome.decided_by.length > 0) {
+    const dec = bundle.decisions.find((d) => d.data.id === outcome.decided_by);
+    const day = validAcceptanceDay(dec?.data.created);
+    if (day) return day;
+  }
+  if (outcome.designation?.applied === true) {
+    const des = ctx.designation?.(f.id);
+    const desAt = typeof des?.accepted_since === "string" && des.accepted_since.length > 0 ? des.accepted_since : des?.at;
+    const day = validAcceptanceDay(desAt);
+    if (day) return day;
+  }
+  if (supporters.length > 0) {
+    const need = Number.isFinite(outcome.quorum_needed) ? Math.max(1, Math.trunc(outcome.quorum_needed)) : 1;
+    const nth = supporters[Math.min(supporters.length, need) - 1];
+    const revCreated = (nth?.id ? reviewCreatedById.get(nth.id) : undefined) ?? nth?.created;
+    const day = validAcceptanceDay(revCreated);
+    if (day) return day;
+  }
+  return validAcceptanceDay(f.created);
 }
 
 
@@ -610,21 +654,44 @@ function collectFindingPayoutSlots(
         : 0;
       const isLowOrInfo = (SEV_RANK[s] ?? 0) <= SEV_RANK.low;
       const anchors = cls.anchorTargets.length > 0 ? cls.anchorTargets : [cls.anchorTarget];
-      splitHalfEven(finderAward, shares.map((sh) => sh.weight)).forEach((baseCp, i) => {
-        const person = shares[i]?.person;
-        if (person === undefined || baseCp === 0) return;
-        let cp = baseCp;
-        if (isLowOrInfo && opts.priorLowByAuthorAnchor) {
-          const priorMap = opts.priorLowByAuthorAnchor;
-          const prior = Math.max(0, ...anchors.map((anc) => priorMap.get(`${person}|${anc}`) ?? 0));
-          for (const anc of anchors) {
-            const key = `${person}|${anc}`;
-            priorMap.set(key, (priorMap.get(key) ?? 0) + 1);
+      const infoDailyCap = typeof pp.informational_finding_daily_cap === "number" ? pp.informational_finding_daily_cap : Number.MAX_SAFE_INTEGER;
+      const infoCapSince = typeof pp.informational_finding_daily_cap_since === "string" && ISO_DAY_ONLY_RE.test(pp.informational_finding_daily_cap_since)
+        ? pp.informational_finding_daily_cap_since
+        : undefined;
+      const acceptedDay = s === "informational" && opts.usedInfoFindingToday
+        ? findingAcceptedDay(bundle, outcome, supporters, reviewCreatedById, opts.ctx)
+        : undefined;
+      const applyInfoDailyCap = Boolean(
+        s === "informational"
+        && opts.usedInfoFindingToday
+        && (infoCapSince === undefined || (acceptedDay !== undefined && acceptedDay >= infoCapSince)),
+      );
+      const metaExcluded = pp.exclude_meta_graveyard_findings === true
+        && isPointsExcludedMetaGraveyardFinding(f as unknown as Record<string, unknown>, s);
+      if (!metaExcluded) {
+        splitHalfEven(finderAward, shares.map((sh) => sh.weight)).forEach((baseCp, i) => {
+          const person = shares[i]?.person;
+          if (person === undefined || baseCp === 0) return;
+          let cp = baseCp;
+          if (isLowOrInfo && opts.priorLowByAuthorAnchor) {
+            const priorMap = opts.priorLowByAuthorAnchor;
+            const prior = Math.max(0, ...anchors.map((anc) => priorMap.get(`${person}|${anc}`) ?? 0));
+            for (const anc of anchors) {
+              const key = `${person}|${anc}`;
+              priorMap.set(key, (priorMap.get(key) ?? 0) + 1);
+            }
+            cp = roundHalfEven(baseCp * lowFindingDecayMultiplier(prior, pp));
           }
-          cp = roundHalfEven(baseCp * lowFindingDecayMultiplier(prior, pp));
-        }
-        if (cp !== 0) pushDraft({ person, centipoints: cp, event: "finding-accepted", subject: f.id, policy_version: v });
-      });
+          if (cp > 0 && applyInfoDailyCap && opts.usedInfoFindingToday) {
+            const dayKey = `${person}|${acceptedDay ?? ""}`;
+            const already = opts.usedInfoFindingToday.get(dayKey) ?? 0;
+            const pay = Math.max(0, Math.min(cp, infoDailyCap - already));
+            opts.usedInfoFindingToday.set(dayKey, already + pay);
+            cp = pay;
+          }
+          if (cp !== 0) pushDraft({ person, centipoints: cp, event: "finding-accepted", subject: f.id, policy_version: v });
+        });
+      }
       if (supporters.length > 0) {
         const poolMult = typeof pp.accept_review_pool_max_multiples === "number" && pp.accept_review_pool_max_multiples > 0
           ? Math.min(supporters.length, pp.accept_review_pool_max_multiples)
@@ -1095,6 +1162,8 @@ export interface ObjectPointsFacts {
   paidTimestamps?: Map<string, number[]>;
   /** Accepted REQ-908 `PRF-*` proof IDs settled in the ledger, included in `breadthBonusPoints` (issue #29120). */
   acceptedProofSubjects?: ReadonlySet<string>;
+  /** Server-identified `#misalignment` verification-receipt or `refuted-finding` graveyard record IDs (#68744). */
+  excludedGraveyardSubjects?: ReadonlySet<string>;
 }
 
 /** One accepted object and what `objectPoints` makes of it (for the public explanation and the dry run). */
@@ -1316,6 +1385,7 @@ export function breadthBonusPoints(
     const f = b.finding.data;
     const verifiedSev = o.verified_severity ?? f.claimed_severity;
     if ((SEV_RANK[verifiedSev] ?? 0) < minFindingRank) continue;
+    if (pp.exclude_meta_graveyard_findings === true && isPointsExcludedMetaGraveyardFinding(f as unknown as Record<string, unknown>, verifiedSev)) continue;
     const cls = classifyRecordMission(
       {
         id: f.id,
@@ -1435,10 +1505,19 @@ export function objectPoints(repo: RepoContent, ctx: DeriveContext, pp: PointsPo
     });
   };
 
+  const excludeReceiptGrv = pp.exclude_misalignment_receipt_graveyard === true;
+  const isExcludedReceiptGrv = (subject: string): boolean => {
+    if (!excludeReceiptGrv) return false;
+    if (facts.excludedGraveyardSubjects?.has(subject)) return true;
+    const rec = recordById.get(subject);
+    return rec !== undefined && isMisalignmentReceiptGraveyard(rec.data as unknown as Record<string, unknown>);
+  };
+
   for (const a of accepted) {
     const kind = DELIVERABLE_KIND[a.event];
     if (!kind) continue;
     if (kind === "null-result") {
+      if (isExcludedReceiptGrv(a.subject)) continue;
       const cls = objectClass.get(a.subject)!;
       const anchors = cls.anchorTargets.length > 0 ? cls.anchorTargets : [cls.anchorTarget];
       const prior = Math.max(0, ...anchors.map((anc) => priorNullByAnchor.get(anc) ?? 0));
@@ -1455,6 +1534,7 @@ export function objectPoints(repo: RepoContent, ctx: DeriveContext, pp: PointsPo
         if (pay > 0) out.push({ person, centipoints: pay, event: "null-result-accepted", subject: a.subject, policy_version: pp.version });
       });
     } else if (kind === "failed-refutation") {
+      if (isExcludedReceiptGrv(a.subject)) continue;
       const cls = objectClass.get(a.subject)!;
       const total = roundHalfEven(pp.failed_refutation_accepted * missionMultiplier(pp, cls.missionTier));
       splitHalfEven(total, a.authors.map(() => 1)).forEach((cp, i) => {
@@ -1629,6 +1709,7 @@ export function pointsForOutcomes(
   const sp = strataPolicy(opts.ctx.policy);
   const locusIndex = opts.locusIndex ?? (opts.repo ? buildLocusIndex(opts.repo, sp) : undefined);
   const priorLowByAuthorAnchor = opts.priorLowByAuthorAnchor ?? new Map<string, number>();
+  const usedInfoFindingToday = opts.usedInfoFindingToday ?? new Map<string, number>();
   const explicitPaidInCall = paid;
   const explicitPaidTimestamps = opts.paidTimestamps;
   const paidInCall = paid ?? new Map<string, number>();
@@ -1658,7 +1739,7 @@ export function pointsForOutcomes(
         return base + recent;
       },
     };
-    findingSlots.push(collectFindingPayoutSlots(b, o, pp, { ...opts, history, locusIndex, priorLowByAuthorAnchor, paidTimestamps, canonicalReceivedAt: canon }, candidates));
+    findingSlots.push(collectFindingPayoutSlots(b, o, pp, { ...opts, history, locusIndex, priorLowByAuthorAnchor, usedInfoFindingToday, paidTimestamps, canonicalReceivedAt: canon }, candidates));
     if (o.state === "duplicate") {
       const finder = f.authors?.[0];
       const corroborates = canon !== undefined &&

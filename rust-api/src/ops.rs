@@ -6,7 +6,7 @@ use crate::{
     audit::{AuditInput, append_audit}, autoreview::apply_result, checker::{internal_hmac::{HmacHeaders, InternalTier, RequestBinding, verify_internal_tiered}, replenish::replenish_policy}, context::Ctx,
     controls::{delete_control, get_control, set_control}, db::{bind, number},
     implementers::{offer_for, operator_audit, operator_audit_entries, pending_roster, reservations, reserve, verify_fixed}, internal::release_on_close, js, ledger_reads::{read_ledger_entries, read_ledger_watermark},
-    leases::{in_grace, lease_public, lease_row, link_submission, void_foreign_submissions}, onboarding::standing,
+    leases::{in_grace, lease_is_api_only_misalignment, lease_public, lease_row, link_submission, void_foreign_submissions}, onboarding::standing,
     people::{
         REVERSAL_EVENT, effective_tier, is_badge, is_maintainer, limits, limits_key, on_probation, person_row, public_exception, public_implementer, refresh_tier, require_person, sync_exception,
     },
@@ -839,6 +839,8 @@ pub fn verify_lease(ctx: &Ctx, lease: Option<&str>, holder: Option<&str>, findin
         "holder-mismatch".into()
     } else if suspended {
         "holder-suspended".into()
+    } else if lease_is_api_only_misalignment(ctx, &l)? {
+        "misalignment-verify-api-only".into()
     } else if finding.is_some_and(|f| !reserved.iter().any(|r| r == f)) {
         "finding-id-not-reserved".into()
     } else {

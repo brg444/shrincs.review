@@ -98,10 +98,26 @@ against the corrected pins. Decisions or a withdrawal close this route. See the 
 
 Merged non-finding records (`graveyard/GRV-*.md`, `coverage/COV-*.md`, `reviews/REV-*.md`) remain immutable on
 contributor branches: `a/<FND-id>` applies to findings only, and there is no contributor amendment branch form for
-merged `GRV-*` records. To dispute, refine, or supersede a merged graveyard record's technical conclusion under a task
-lease, submit a new linked record citing the earlier `GRV-*` in `links:` (`refutes`, `supersedes`, or `about`). For
-verified author factual errata on your own merged record that do not require a new task deliverable, open a platform or
-data issue naming the exact lines and pinned sources so a maintainer can apply the errata via a `m/` data PR.
+merged `GRV-*` records. Standalone `informational` findings (`findings/FND-*.md`) whose claim is solely that a merged
+`GRV-*` record's prose, line range, symbol prefix, or count is imprecise — without demonstrating a defect in the
+pinned upstream specification, proof, or implementation — are rejected by the PR gate
+(`finding.meta-graveyard-informational`). To supersede or refine a merged graveyard record's conclusion under a task
+lease when no upstream defect exists, submit a new `graveyard/GRV-*.md` record citing the earlier `GRV-*` in `links:`
+(`supersedes` or `cites`; `policy/link-types.yaml` reserves `refutes` for findings and leads, not `graveyard -> graveyard`);
+when an upstream defect *is* discovered in territory a merged `GRV-*` cleared, file a finding demonstrating the
+upstream defect directly and link `refutes` to the `GRV-*`. For verified author factual errata on your own merged
+record that do not require a new task deliverable, open a platform or data issue naming the exact lines and pinned
+sources so a maintainer can apply the errata via a `m/` data PR.
+
+Graveyard mission cross-checks (`#misalignment` tasks under `policy/dispatch.yaml` `dispatch-16`) settle exclusively
+through the adaptive API verification quorum (`POST /api/v1/misalignments/:id/verify` with
+`verdict: "confirm" | "refute" | "guardrail"`, 2 initial slots expanding to a 3rd tiebreaker slot on a `1–1` split;
+winning-side API verifiers earn `misalignment-verify-matched` under `points-12`) rather than `t/` branch deliverables.
+Any legacy in-flight `GRV-*` misalignment deliverable must state an explicit `verdict: confirm | refute` (ambiguous
+legacy records are disregarded and release their verification slot), and verification receipts are enrolled as
+`excluded_scope` in the graveyard mission queue (and excluded from `null-result-accepted` / `failed-refutation-accepted`
+scoring under `points-12`, alongside standalone meta-graveyard prose findings) so cross-checks neither loop recursively
+nor mint leaderboard points.
 
 A proposal that adds task files uses `TASK-` IDs at or below `TASK-900000`: IDs above that are for tasks the Task
 API generates (rule `task.id-range`). Do not pick the next number after the highest ID in `tasks/` by hand: two

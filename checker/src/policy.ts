@@ -133,7 +133,7 @@ export const DEFAULT_STRATA_POLICY: StrataPolicy = {
 };
 
 export const DEFAULT_POINTS_POLICY: PointsPolicy = {
-  version: "points-11",
+  version: "points-12",
   finding_accepted: { informational: 50, low: 300, medium: 1600, high: 5000, critical: 10000 },
   finding_refuted: { informational: -200, low: -400, medium: -1000, high: -3000, critical: -6000 },
   duplicate_spam_penalty: -200,
@@ -156,6 +156,12 @@ export const DEFAULT_POINTS_POLICY: PointsPolicy = {
     { max_prior: 4, multiplier: 0.5 },
     { max_prior: null, multiplier: 0.25 },
   ],
+  informational_finding_daily_cap: 600,
+  informational_finding_daily_cap_since: "2026-12-19",
+  review_match_aligned_with_penalties: true,
+  misalignment_verify_matched: 25,
+  exclude_meta_graveyard_findings: true,
+  exclude_misalignment_receipt_graveyard: true,
   mission_multipliers: {
     "core-protocol": 1.5,
     "core-consensus": 1.5,
@@ -467,6 +473,8 @@ export function validatePointsPolicy(policy: Policy): Issue[] {
     "null_result_daily_cap",
     "failed_refutation_daily_cap",
     "deliverable_daily_cap",
+    "informational_finding_daily_cap",
+    "misalignment_verify_matched",
     "review_matched_trivial",
     "review_matched_deliverable",
     "review_matched_object_refute",
@@ -477,6 +485,12 @@ export function validatePointsPolicy(policy: Policy): Issue[] {
     const v = raw[capKey];
     if (v !== undefined && (typeof v !== "number" || !Number.isInteger(v) || v < 0)) {
       out.push(err(pPath, "points.policy-shape", `${capKey}: must be a non-negative integer`));
+    }
+  }
+  if (raw.informational_finding_daily_cap_since !== undefined) {
+    const v = raw.informational_finding_daily_cap_since;
+    if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      out.push(err(pPath, "points.policy-shape", "informational_finding_daily_cap_since: must be a YYYY-MM-DD UTC date string"));
     }
   }
   if (raw.accept_review_pool_max_multiples !== undefined) {
@@ -507,6 +521,15 @@ export function validatePointsPolicy(policy: Policy): Issue[] {
   }
   if (raw.scale_refutation_penalty_by_mission !== undefined && typeof raw.scale_refutation_penalty_by_mission !== "boolean") {
     out.push(err(pPath, "points.policy-shape", "scale_refutation_penalty_by_mission: must be a boolean"));
+  }
+  if (raw.review_match_aligned_with_penalties !== undefined && typeof raw.review_match_aligned_with_penalties !== "boolean") {
+    out.push(err(pPath, "points.policy-shape", "review_match_aligned_with_penalties: must be a boolean"));
+  }
+  if (raw.exclude_meta_graveyard_findings !== undefined && typeof raw.exclude_meta_graveyard_findings !== "boolean") {
+    out.push(err(pPath, "points.policy-shape", "exclude_meta_graveyard_findings: must be a boolean"));
+  }
+  if (raw.exclude_misalignment_receipt_graveyard !== undefined && typeof raw.exclude_misalignment_receipt_graveyard !== "boolean") {
+    out.push(err(pPath, "points.policy-shape", "exclude_misalignment_receipt_graveyard: must be a boolean"));
   }
   for (const mapKey of ["review_mismatched_accept", "review_mismatched_refute"] as const) {
     const m = raw[mapKey];

@@ -28,18 +28,33 @@ describe("the shipped policy", () => {
 
   it("offers work: the window, the pool of questions, review debt, and who repeats what", () => {
     expect(policy.dispatch).toMatchObject({
-      version: "dispatch-15", allow_backlog_claim: true, question_pick_delay_minutes: 120, already_reported_retire_after: 3,
+      version: "dispatch-16", allow_backlog_claim: true, question_pick_delay_minutes: 120, already_reported_retire_after: 3,
+      mcp_validate_draft_task_targets: true,
       active_window: {
         enabled: true, size: 5000, refill_below: 500, kinds: ["lead-research"], check_interval_seconds: 15,
         stratum_weights: { "core-protocol": 50, "core-consensus": 22, "core-node": 18, "auxiliary-apps": 10 },
       },
       review_debt: { applies_to_tiers: ["T1", "T2", "T3", "T4", "T5"] },
+      misalignment: {
+        initial_checks: 2, max_checks: 3, promote_threshold: 2,
+        api_verify_only: true, require_explicit_verdict: true, exclude_verification_receipts: true,
+      },
     });
     expect(replenishPolicy(policy)).toMatchObject({
       enabled: true, low_water: 500, target: 2000, questions_per_task: 25, max_open_sourcing_tasks: 20, per_person_concurrent: 1, per_person_tasks_per_day: 10,
       per_person_area_cooldown_hours: 24, area_kinds: ["SPC", "COD", "IMP", "CON"], min_area_lines: 5, recycle_productive_areas: true,
     });
-    expect(policy.points).toMatchObject({ version: "points-11", question_batch_full: 125 });
+    expect(policy.points).toMatchObject({
+      version: "points-12",
+      question_batch_full: 125,
+      informational_finding_daily_cap: 600,
+      informational_finding_daily_cap_since: "2026-12-19",
+      review_match_aligned_with_penalties: true,
+      misalignment_verify_matched: 25,
+      exclude_meta_graveyard_findings: true,
+      exclude_misalignment_receipt_graveyard: true,
+    });
+    expect(policy.severity.version).toBe("severity-4");
   });
 
   it("gives every kind with one answer to one person, and no kind that needs several independent people", () => {

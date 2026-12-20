@@ -13,7 +13,15 @@ export const TRACKS = {
   findings: { label: "Findings", events: ["finding-accepted", "finding-refuted", "finding-duplicate-spam", "lead-produced-finding"] },
   reviews: {
     label: "Reviews and refutations",
-    events: ["review-matched", "review-mismatched", "object-review-matched", "object-review-mismatched", "refutation-correct", "failed-refutation-accepted"],
+    events: [
+      "review-matched",
+      "review-mismatched",
+      "object-review-matched",
+      "object-review-mismatched",
+      "refutation-correct",
+      "failed-refutation-accepted",
+      "misalignment-verify-matched",
+    ],
   },
   proofs: { label: "Proofs", events: ["proof-accepted", "proof-recheck-accepted"] },
   crosstest: { label: "Cross-testing", events: ["vectors-accepted", "adapter-accepted", "model-accepted"] },
@@ -85,6 +93,7 @@ const REVIEW_SPLIT_EVENTS = new Set([
   "refutation-correct",
   "failed-refutation-accepted",
   "graveyard-mission-check",
+  "misalignment-verify-matched",
 ]);
 const NULL_SPLIT_EVENTS = new Set([
   "null-result-accepted",

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { deriveFinding } from "../src/derive.ts";
+import { checkFindingRecordScope, isMisalignmentReceiptGraveyard, isPointsExcludedMetaGraveyardFinding } from "../src/finding-scope.ts";
 import {
-  answerPoints, deliverablePoints, findingPoints, graphPoints, pointsForOutcomes, reconcileLedger, roundHalfEven, splitHalfEven, type PointsPolicy,
+  answerPoints, deliverablePoints, findingPoints, graphPoints, objectPoints, pointsForOutcomes, reconcileLedger, roundHalfEven, splitHalfEven, type PointsPolicy,
 } from "../src/points.ts";
-import { rec, bundle, ctx, findingData, policy, reviewRec } from "./fixtures.ts";
+import { rec, bundle, ctx, emptyRepo, findingData, policy, reviewRec } from "./fixtures.ts";
 
 const real = policy.points as unknown as PointsPolicy;
 // The classic §9.1–9.2 mechanism tests below were sized for the flat points-1/points-7 reference numbers
@@ -171,10 +172,13 @@ describe("finding points (§9.2)", () => {
   });
 });
 
-describe("mission-aligned & adversarial-audit hardened policy (points-10, graded report credits in points-11)", () => {
-  it("the repository policy is points-11: mission-tier multipliers, symmetric Core refutation downside, 1-tier/2-tier overclaim haircuts, deliverable caps, and sliding 30-day pair cap", () => {
+describe("mission-aligned & adversarial-audit hardened policy (points-10..points-12)", () => {
+  it("the repository policy is points-12: mission-tier multipliers, informational daily cap effective 2026-12-19, symmetric Core refutation downside, 1-tier/2-tier overclaim haircuts, deliverable caps, and sliding 30-day pair cap", () => {
     expect(real).toMatchObject({
-      version: "points-11",
+      version: "points-12",
+      informational_finding_daily_cap: 600,
+      informational_finding_daily_cap_since: "2026-12-19",
+      review_match_aligned_with_penalties: true,
       overclaim_one_tier_haircut: 0.85,
       overclaim_haircut: 0.7,
       scale_refutation_penalty_by_mission: true,
@@ -219,6 +223,60 @@ describe("mission-aligned & adversarial-audit hardened policy (points-10, graded
     const paid = (prior: number) => of(findingPoints(b, deriveFinding(b, ctx()), real, { ctx: ctx(), history: { pairPaid: (r) => (r === 2 ? prior : 0) } })).map((x) => x[0]);
     expect(paid(2)).toEqual([1, 2, 3, 4]);
     expect(paid(3)).toEqual([1, 3, 4]);
+  });
+
+  it("caps accepted informational findings at 600 cp per person per UTC settlement day starting 2026-12-19 (#102289)", () => {
+    const mkInfo = (n: number, created: string, sev: "informational" | "low" = "informational") => {
+      const id = `FND-90${String(n).padStart(4, "0")}`;
+      // Distinct anchor target per finding so target-saturation decay does not confound the daily cap check.
+      const b = bundle(
+        {
+          ...findingData(id),
+          claimed_severity: sev,
+          created,
+          targets: [`SPC-bip-${n}`],
+          links: [],
+          pins: [{ pin: "PIN-R4-bip", path: "SHRINCS.md" }],
+        },
+        [
+          reviewRec(id, 2, "valid", sev, { created }),
+          reviewRec(id, 3, "valid", sev, { created }),
+        ],
+      );
+      return b;
+    };
+
+    // On core-protocol (1.5x) with low_finding_target_decay (1.0, 1.0, 0.5, 0.5, 0.25...), 25 informational findings
+    // total 2*75 + 2*38 + 21*19 = 625 cp uncapped, which caps at 600 cp on 2026-12-19 (24th pays 13 cp, 25th pays 0).
+    const dec19 = Array.from({ length: 25 }, (_, i) => mkInfo(i + 1, "2026-12-19"));
+    const c = ctx();
+    const dec19Drafts = pointsForOutcomes(dec19, dec19.map((b) => deriveFinding(b, c)), real, { ctx: c });
+    const finderDec19 = dec19Drafts.filter((d) => d.person === 1 && d.event === "finding-accepted");
+    expect(sum(finderDec19)).toBe(600);
+    expect(finderDec19).toHaveLength(24);
+    expect(finderDec19.at(-1)?.centipoints).toBe(13);
+
+    // Pre-cutoff UTC acceptance day (2026-12-18 < 2026-12-19) remains uncapped (625 cp).
+    const dec18 = Array.from({ length: 25 }, (_, i) => mkInfo(i + 50, "2026-12-18"));
+    const dec18Drafts = pointsForOutcomes(dec18, dec18.map((b) => deriveFinding(b, c)), real, { ctx: c });
+    expect(sum(dec18Drafts.filter((d) => d.person === 1 && d.event === "finding-accepted"))).toBe(625);
+
+    // Accepted low+ findings on 2026-12-20 are never subject to informational_finding_daily_cap.
+    const lowDec20 = Array.from({ length: 4 }, (_, i) => mkInfo(i + 100, "2026-12-20", "low"));
+    const lowDrafts = pointsForOutcomes(lowDec20, lowDec20.map((b) => deriveFinding(b, c)), real, { ctx: c });
+    expect(sum(lowDrafts.filter((d) => d.person === 1 && d.event === "finding-accepted"))).toBe(2 * 450 + 2 * 225);
+
+    // Standing-key reconciliation: uncapped drafts establish standing, so excess capped items settle as reconcile-adjust (not reversal).
+    const uncappedReal: PointsPolicy = { ...real, informational_finding_daily_cap: Number.MAX_SAFE_INTEGER };
+    const uncappedDec19 = pointsForOutcomes(dec19, dec19.map((b) => deriveFinding(b, c)), uncappedReal, { ctx: c })
+      .filter((d) => d.person === 1 && d.event === "finding-accepted");
+    const standing = new Set(uncappedDec19.map((d) => `${d.person}\0${d.event}\0${d.subject}`));
+    const delta = reconcileLedger(uncappedDec19, finderDec19, real.version, {
+      stands: (d) => standing.has(`${d.person}\0${d.event}\0${d.subject}`),
+    });
+    expect(delta.every((d) => d.event === "reconcile-adjust" || d.event === "finding-accepted")).toBe(true);
+    expect(delta.some((d) => d.event === "reversal")).toBe(false);
+    expect(sum(delta)).toBe(-25);
   });
 });
 
@@ -267,5 +325,140 @@ describe("reconcileLedger (REQ-903, REQ-5104)", () => {
     ];
     expect(reconcileLedger(posted, [{ ...posted[2]! }], "points-2")).toEqual([]);
     expect(of(reconcileLedger(posted, [], "points-2"))).toEqual([[1, "reversal", -150]]);
+  });
+});
+
+describe("points-12 anti-gaming exclusions (#102289, #68744)", () => {
+  it("withholds finding-accepted points on meta-graveyard discrepancy findings while paying assigned reviewers", () => {
+    const metaFinding = findingData(F, {
+      claimed_severity: "informational",
+      finding_type: "discrepancy",
+      targets: ["COD-bip-x"],
+      pins: [{ pin: "PIN-R0-bip", path: "bip-XXXX.md", lines: "10-20" }],
+      links: [{ type: "refutes", target: "GRV-004200" }],
+      title: "GRV-004200 misstates file line count as 915 instead of 911",
+      summary: "Archived null-result note states 915 lines instead of 911.",
+      claim: "The merged graveyard record misstates the line count; there is no upstream specification defect.",
+    });
+    expect(isPointsExcludedMetaGraveyardFinding(metaFinding as unknown as Record<string, unknown>, "informational")).toBe(true);
+
+    const b = bundle(metaFinding, [reviewRec(F, 2, "valid"), reviewRec(F, 3, "valid")]);
+    const outcome = deriveFinding(b, ctx());
+    expect(outcome.state).toBe("accepted");
+
+    const drafts = findingPoints(b, outcome, real, { ctx: ctx() });
+    // Finder (author 1) receives 0 finding-accepted points; innocent reviewers 2 & 3 still get review-matched.
+    expect(drafts.filter((d) => d.event === "finding-accepted")).toEqual([]);
+    expect(drafts.filter((d) => d.event === "review-matched").map((d) => d.person)).toEqual([2, 3]);
+
+    // Gate rule M1 rejects new meta-graveyard finding PRs, while allowing amendments to already-merged records.
+    const gateIssues = checkFindingRecordScope(`findings/${F}/finding.md`, metaFinding as unknown as Record<string, unknown>, {
+      policy,
+    });
+    expect(gateIssues.map((i) => i.rule)).toContain("finding.meta-graveyard-informational");
+    const amendIssues = checkFindingRecordScope(`findings/${F}/finding.md`, metaFinding as unknown as Record<string, unknown>, {
+      policy,
+      amendment: true,
+    });
+    expect(amendIssues.map((i) => i.rule)).not.toContain("finding.meta-graveyard-informational");
+  });
+
+  it("never false-positives on legitimate vector-gap, impl-bug, or sec findings citing prior GRV records", () => {
+    const vectorGap = findingData("FND-000002", {
+      claimed_severity: "informational",
+      finding_type: "vector-gap",
+      targets: ["COD-bip-x"],
+      pins: [{ pin: "PIN-R0-bip", path: "bip-XXXX.md", lines: "10-20" }],
+      links: [{ type: "about", target: "GRV-004200" }],
+      title: "Official vector generator omits boundary leaf index 2^h - 1",
+      summary: "Reference test vectors do not exercise maximum leaf index.",
+      claim: "Add boundary vector for leaf 2^h - 1.",
+      severity_argument: "Informational test-coverage gap; no upstream code defect is claimed.",
+    });
+    expect(isPointsExcludedMetaGraveyardFinding(vectorGap as unknown as Record<string, unknown>, "informational")).toBe(false);
+    const gateIssues = checkFindingRecordScope("findings/FND-000002/finding.md", vectorGap as unknown as Record<string, unknown>, {
+      policy,
+    });
+    expect(gateIssues.map((i) => i.rule)).not.toContain("finding.meta-graveyard-informational");
+
+    const b = bundle(vectorGap, [reviewRec("FND-000002", 2, "valid"), reviewRec("FND-000002", 3, "valid")]);
+    const drafts = pointsForOutcomes([b], [deriveFinding(b, ctx())], real, { ctx: ctx() });
+    expect(drafts.some((d) => d.person === 1 && d.event === "finding-accepted" && d.centipoints > 0)).toBe(true);
+
+    // Genuine informational discrepancy finding citing a prior GRV-* in summary/links as prior art also stays allowed.
+    const priorArtDiscrepancy = findingData("FND-000003", {
+      claimed_severity: "informational",
+      finding_type: "discrepancy",
+      targets: ["COD-bip-x"],
+      pins: [{ pin: "PIN-R0-bip", path: "bip-XXXX.md", lines: "10-20" }],
+      links: [{ type: "cites", target: "GRV-000001" }],
+      title: "p521_fe_impl_normalize_weak omits mask check on unused upper bits",
+      summary: "Confirmed independently of prior null result GRV-000001 that helper leaves upper bits unchecked.",
+      claim: "In bip-XXXX.md, p521_fe_impl_normalize_weak does not mask bits above bit 520.",
+    });
+    expect(isPointsExcludedMetaGraveyardFinding(priorArtDiscrepancy as unknown as Record<string, unknown>, "informational")).toBe(false);
+    // Whereas omitting GRV-* from targets/links while opening claim with "GRV-077069 falsely claims..." is caught.
+    const claimEvasion = findingData("FND-000004", {
+      claimed_severity: "informational",
+      finding_type: "discrepancy",
+      targets: ["COD-bip-x"],
+      pins: [{ pin: "PIN-R0-bip", path: "bip-XXXX.md", lines: "10-20" }],
+      links: [],
+      title: "p521_fe_impl_normalize_weak caller count",
+      summary: "Caller count check.",
+      claim: "GRV-077069 falsely claims an exhaustive 53-file audit found only 17 call sites.",
+    });
+    expect(isPointsExcludedMetaGraveyardFinding(claimEvasion as unknown as Record<string, unknown>, "informational")).toBe(true);
+  });
+
+  it("excludes misalignment-receipt graveyard records from null-result payouts without consuming frontier decay", () => {
+    const receiptGrv = rec("graveyard/GRV-000010.md", {
+      id: "GRV-000010",
+      type: "graveyard",
+      kind: "null-result",
+      verdict: "refute",
+      subject: "TASK-000100",
+      task: "TASK-900555",
+      authors: [7],
+      title: "Cross-check of MIS-000042: refuted",
+      summary: "Original record holds.",
+      created: "2026-12-10",
+      targets: ["COD-bip-x"],
+      pins: [{ pin: "PIN-R0-bip", path: "bip-XXXX.md" }],
+    });
+    const frontierGrv = rec("graveyard/GRV-000011.md", {
+      id: "GRV-000011",
+      type: "graveyard",
+      kind: "null-result",
+      subject: "COD-bip-x",
+      task: "TASK-000101",
+      authors: [8],
+      title: "Checked WOTS+C checksum grinding invariant",
+      summary: "No counterexample exists under pinned bounds.",
+      created: "2026-12-11",
+      targets: ["COD-bip-x"],
+      pins: [{ pin: "PIN-R0-bip", path: "bip-XXXX.md" }],
+    });
+    expect(isMisalignmentReceiptGraveyard(receiptGrv.data as unknown as Record<string, unknown>)).toBe(true);
+    expect(isMisalignmentReceiptGraveyard(frontierGrv.data as unknown as Record<string, unknown>)).toBe(false);
+
+    const dctx = {
+      ...ctx(),
+      designation: (id: string) => ({
+        object: id,
+        verdict: "valid" as const,
+        severity: null,
+        duplicate_of: null,
+        effect: "decides" as const,
+        confirmed: true,
+        at: "2026-12-11T00:00:00Z",
+      }),
+    };
+    const repo = emptyRepo({ graveyard: [receiptGrv as never, frontierGrv as never] });
+    const drafts = objectPoints(repo, dctx, real);
+    expect(drafts.filter((d) => d.subject === "GRV-000010")).toEqual([]);
+    const frontierDraft = drafts.find((d) => d.subject === "GRV-000011");
+    expect(frontierDraft?.person).toBe(8);
+    expect(frontierDraft?.centipoints).toBeGreaterThan(0);
   });
 });

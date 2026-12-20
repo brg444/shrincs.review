@@ -136,3 +136,42 @@ describe("\"once\" (protocol 6.2, CONTRIBUTING)", () => {
     expect(r.issues.map((i) => i.rule)).toContain("gate.immutable-metadata");
   });
 });
+
+describe("#102289: informational meta-graveyard findings on non-misalignment tasks", () => {
+  const metaGrvFinding = md({
+    task: "TASK-098607",
+    finding_type: "discrepancy",
+    claimed_severity: "informational",
+    title: "libsecp521r1 has no p521_ge_cmov in group_impl.h (only p521_ge_storage_cmov)",
+    summary: "Merged graveyard record GRV-083058 names a nonexistent helper.",
+    claim: "Merged graveyard record GRV-083058 lines 76-77 refer twice to p521_ge_cmov, whereas group_impl.h defines p521_ge_storage_cmov.",
+    targets: ["GRV-083058", "IMP-ext-libsecp521r1"],
+    pins: [{ pin: "PIN-EXT-ext-libsecp521r1", path: "p521/src/group_impl.h", symbol: "p521_ge_storage_cmov" }],
+  });
+  const asLeadResearch = (head: string, taskSubject?: string): GateInput => ({
+    ...shared(), event: "pull_request",
+    pr: {
+      number: 902, head_sha: "f".repeat(40), branch: "t/TASK-098607/7/FND-090001", title: "FND-090001 discrepancy: graveyard prose check",
+      body: `## Record\n\n\`\`\`\ntask: TASK-098607\nlease: 7\nfinding: FND-090001\n\`\`\`\n\n${TICK}`, author_id: 42, author_login: "alice",
+    },
+    commits: [{ sha: "a".repeat(40), message: trailers("FND-090001 discrepancy: graveyard prose check", "TASK-098607") }],
+    files: [{ path: FND, status: "added", bytes: head.length }], contents: { [FND]: head },
+    lease: {
+      status: "active", lease: "LSE-000007", owns_finding_id: true, task_kind: "lead-research",
+      task_targets: ["IMP-ext-libsecp521r1"], ...(taskSubject ? { task_subject: taskSubject } : {}), reserved_ids: ["FND-090001"],
+    },
+  });
+
+  it("rejects an informational GRV-* meta-finding on an ordinary lead-research lease", () => {
+    expect(scopeRules(asLeadResearch(metaGrvFinding))).toContain("finding.meta-graveyard-informational");
+  });
+  it("exempts a #misalignment verification task subject", () => {
+    expect(scopeRules(asLeadResearch(metaGrvFinding, "MIS-000123#misalignment"))).not.toContain("finding.meta-graveyard-informational");
+  });
+  it("rejects an amendment that newly converts a clean finding into an informational meta-graveyard critique", () => {
+    expect(scopeRules(asAmendment(metaGrvFinding, merged))).toContain("finding.meta-graveyard-informational");
+  });
+  it("allows amending a pre-existing merged meta-graveyard finding", () => {
+    expect(scopeRules(asAmendment(metaGrvFinding.replace("Details.", "Details, clarified."), metaGrvFinding))).not.toContain("finding.meta-graveyard-informational");
+  });
+});

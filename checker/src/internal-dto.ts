@@ -23,6 +23,8 @@ export interface LeaseVerifyResult {
    */
   subject?: string | null;
   subject_round?: number | null;
+  /** Declared targets of the lease's task, when present (#51238, #118625). */
+  task_targets?: string[];
 }
 
 export interface HeldIdsResult {

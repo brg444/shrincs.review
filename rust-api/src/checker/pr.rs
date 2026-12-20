@@ -136,7 +136,31 @@ pub fn check_graveyard_task_required(branch: &BranchInfo, path: &str, data: &Val
 /// the prior-work citation check exempts records of the same lease, so naming an earlier record's lease would switch
 /// that requirement off. The `lease` field is optional on graveyard and dossier records, so an omitted value is left
 /// to the schema; task-only draft context has no branch lease to bind against.
+fn record_references_any_target(data: &Value, task_targets: &indexmap::IndexSet<&str>) -> bool {
+    if data.get("subject").and_then(Value::as_str).is_some_and(|s| task_targets.contains(s)) {
+        return true;
+    }
+    if data.get("targets").and_then(Value::as_array).is_some_and(|arr| arr.iter().filter_map(Value::as_str).any(|t| task_targets.contains(t))) {
+        return true;
+    }
+    if data.get("links").and_then(Value::as_array).is_some_and(|arr| {
+        arr.iter().filter_map(|l| l.as_object()?.get("target")?.as_str()).any(|t| task_targets.contains(t))
+    }) {
+        return true;
+    }
+    if data.get("pins").and_then(Value::as_array).is_some_and(|arr| {
+        arr.iter().filter_map(|p| p.as_object()?.get("pin")?.as_str()).any(|p| task_targets.contains(p))
+    }) {
+        return true;
+    }
+    false
+}
+
 pub fn check_record_task_binding(branch: &BranchInfo, path: &str, data: &Value) -> Vec<Issue> {
+    check_record_task_binding_with_targets(branch, path, data, &[])
+}
+
+pub fn check_record_task_binding_with_targets(branch: &BranchInfo, path: &str, data: &Value, task_targets: &[String]) -> Vec<Issue> {
     static TASK_BOUND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:findings/FND-[^/]+/finding\.md|findings/coverage/COV-[^/]+\.md|graveyard/GRV-[^/]+\.md|web/dossiers/DOS-[^/]+\.md)$").unwrap());
     let Some(task) = branch.task.as_deref().filter(|_| TASK_BOUND.is_match(path)) else { return vec![] };
     let given = |key: &str| data.get(key).filter(|v| !v.is_null() && v.as_str() != Some("")).map(|v| js::string_of(Some(v)));
@@ -180,6 +204,13 @@ pub fn check_record_task_binding(branch: &BranchInfo, path: &str, data: &Value) 
                     out.push(err(path, "record.lease-mismatch", format!("coverage id {id} names lease {lease}, but the branch is for {branch_lease}")));
                 }
             }
+        }
+    }
+    if task != "unsolicited-finding" && !path.starts_with("web/dossiers/") {
+        let target_set: indexmap::IndexSet<&str> = task_targets.iter().map(String::as_str).filter(|t| !t.is_empty()).collect();
+        if !target_set.is_empty() && !record_references_any_target(data, &target_set) {
+            let joined = target_set.iter().copied().collect::<Vec<_>>().join(", ");
+            out.push(err(path, "record.target-mismatch", format!("this record shares no target, subject, link or pin with task {task} targets ({joined})")));
         }
     }
     out

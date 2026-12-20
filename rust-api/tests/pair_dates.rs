@@ -207,6 +207,7 @@ fn object_paid_subjects(repo: &RepoContent, pp: &Value, dctx: &DeriveContext) ->
             history: &history,
             paid: &paid,
             accepted_proof_subjects: None,
+            excluded_graveyard_subjects: None,
         },
     )
     .unwrap();
@@ -262,6 +263,7 @@ fn combined_drafts(
             history,
             paid,
             accepted_proof_subjects: None,
+            excluded_graveyard_subjects: None,
         },
     )
     .unwrap();
@@ -275,6 +277,7 @@ fn object_facts<'a>(history: &'a PointsHistory, paid: &'a PaidSoFar, outcomes: O
         history,
         paid,
         accepted_proof_subjects: None,
+        excluded_graveyard_subjects: None,
     }
 }
 
